@@ -1,0 +1,145 @@
+// THEME / HARD ROCK (short_edit_b layouts-theme-modern.js, hard rock theme: drop / riff /
+// speaker / wipe, landscape): impact and volume.
+//   opt.x = 0 drop    : scene B falls in as six vertical slabs, in the order of a riff
+//                       (1 . 1 1 . 1 . 1), each accelerating down and landing with a shake
+//   opt.x = 1 speaker : a cone of B kicks on every beat while pressure rings leave it and expand;
+//                       the last kick blows it open to the full frame
+//   opt.x = 2 wipe    : a slanted band tears across at high speed with ghost trails; behind it
+//                       the picture has already switched to B
+#include "tr_common.effect"
+
+float rkOrder(float j)
+{
+	if (j < 0.5) return 0.0;
+	if (j < 1.5) return 3.0;
+	if (j < 2.5) return 1.0;
+	if (j < 3.5) return 5.0;
+	if (j < 4.5) return 2.0;
+	return 4.0;
+}
+
+float2 rkShake(float t0, float amp, float salt)
+{
+	float lt = prog - t0;
+	if (lt < 0.0 || lt > 0.035)
+		return float2(0.0, 0.0);
+	float fr = floor(lt * 600.0);
+	return (float2(rnd(fr, salt), rnd(fr, salt + 1.0)) - 0.5) * amp * (1.0 - lt / 0.035);
+}
+
+float inOutCubic(float x)
+{
+	return x < 0.5 ? 4.0 * x * x * x : 1.0 - pow(-2.0 * x + 2.0, 3.0) * 0.5;
+}
+
+float4 PSRock(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float ov = sat1(prog / 0.04) * sat1((1.0 - prog) / 0.1);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		// ---- drop: slabs fall on the riff and slam
+		float N = 6.0;
+		float2 sh = float2(0.0, 0.0);
+		for (int i = 0; i < 6; i++) {
+			float st = 0.04 + rkOrder((float)i) * 0.12;
+			sh += rkShake(st + 0.13, 16.0 * u, 4.0 + (float)i);
+		}
+		float2 p = px + sh;
+		float j = clamp(floor(p.x / (W / N)), 0.0, N - 1.0);
+		float st = 0.04 + rkOrder(j) * 0.12;
+		float f = sat1((prog - st) / 0.13);
+		float yo = -(H + 40.0 * u) * (1.0 - f * f);
+		float yq = p.y - yo;
+		col = groundOver(sampA(saturate(p / res)), 0.55 * win(prog, 0.0, 0.3));
+		if (f > 0.0 && yq >= 0.0 && yq <= H) {
+			col = sampB(float2(p.x, yq) / res);
+			// motion trail while falling
+			float vel = f < 1.0 ? f : 0.0;
+			for (int q = 1; q < 4; q++) {
+				float yy = yq + (float)q * vel * 40.0 * u;
+				if (yy <= H)
+					col = lerp(col, sampB(float2(p.x, yy) / res), 0.22);
+			}
+		}
+		// leading edge of a falling slab, and a white flash line on landing
+		float lead = (f > 0.0 && f < 1.0) ? strokeAA(p.y - (yo + H), 4.0 * u) : 0.0;
+		float land = (1.0 - win(prog - st - 0.13, 0.0, 0.05)) * (prog >= st + 0.13 ? 1.0 : 0.0);
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * max(lead, land * strokeAA(p.y, 6.0 * u)));
+		// slab seams
+		float seam = abs(p.x - floor(p.x / (W / N) + 0.5) * (W / N));
+		col.rgb = lerp(col.rgb, col_g.rgb, 0.7 * ov * strokeAA(seam, 1.5 * u));
+	} else if (opt.x < 1.5) {
+		// ---- speaker: the cone kicks, pressure rings leave it
+		float2 c = res * 0.5;
+		float r = length(px - c);
+		float Dmax = length(res) * 0.5 + 10.0 * u;
+		float R = 0.0, kick = 0.0;
+		for (int i = 0; i < 3; i++) {
+			float t = 0.04 + (float)i * 0.2;
+			float k = snapE(sat1((prog - t) / 0.12), 1.6);
+			R += H * (i == 0 ? 0.22 : 0.08) * k;
+			if (prog >= t)
+				kick = max(kick, (1.0 - snapE(sat1((prog - t) / 0.12), 2.0)) * 0.08);
+		}
+		float fo = snapE(win(prog, 0.64, 0.86), 1.0);
+		R = lerp(R, Dmax, fo);
+		float Rk = R * (1.0 + kick);
+		float4 a = groundOver(sampA(uv), 0.7 * win(prog, 0.0, 0.12));
+		float zb = 1.0 + kick * 0.6;
+		float4 b = sampB((c + (px - c) / zb) / res);
+		col = lerp(a, b, Rk > 0.5 ? insideAA(r - Rk) : 0.0);
+		col.rgb = lerp(col.rgb, col_i.rgb, ov * (Rk > 0.5 ? strokeAA(r - Rk - 4.0 * u, 3.0 * u) : 0.0));
+		// pressure rings: one per beat and one for the blow-out
+		for (int k2 = 0; k2 < 4; k2++) {
+			float t = 0.04 + (float)k2 * 0.2;
+			float ph = (prog - t) / 0.35;
+			if (ph > 0.0 && ph < 1.0) {
+				float rr = Rk + 20.0 * u + (1.0 - pow(1.0 - ph, 3.0)) * W * 0.7;
+				float hw = (9.0 * (1.0 - ph) + 1.0) * u;
+				col.rgb = lerp(col.rgb, col_i.rgb, (1.0 - ph) * 0.85 * ov * strokeAA(r - rr, hw));
+			}
+		}
+	} else {
+		// ---- high-speed wipe: a slanted band tears across, B behind it
+		float bw = 0.27 * W;
+		float sl = 0.32 * H;
+		float t = win(prog, 0.05, 0.85);
+		float pe = inOutCubic(t);
+		float E0 = -sl - 2.0, E1 = W + bw + 2.0;
+		float E = lerp(E0, E1, pe);
+		float xl = E + sl * (1.0 - px.y / H);
+		float4 a = sampA(uv);
+		float4 b = sampB(uv);
+		col = lerp(b, a, 1.0 - insideAA(px.x - xl));
+		float inBand = (px.x <= xl && px.x > xl - bw) ? 1.0 : 0.0;
+		float3 bandC = col_i.rgb;
+		// streaks inside the band
+		float row = floor(px.y / (14.0 * u));
+		float stk = rnd(row, 31.0) > 0.7 ? 1.0 : 0.0;
+		bandC = lerp(bandC, col_g.rgb, stk * 0.35);
+		col.rgb = lerp(col.rgb, bandC, inBand);
+		col.rgb = lerp(col.rgb, col_a.rgb, inBand * (px.x > xl - 10.0 * u ? 1.0 : 0.0));
+		// ghost trails behind the band (speed)
+		float v = 6.0 * t * (1.0 - t) * (1.0 - abs(2.0 * t - 1.0));
+		for (int q = 1; q < 5; q++) {
+			float gx = xl - bw - (float)q * 60.0 * u * v;
+			float gb = (px.x <= gx && px.x > gx - bw * 0.25) ? 1.0 : 0.0;
+			col.rgb = lerp(col.rgb, col_i.rgb, 0.2 * v * gb);
+		}
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSRock(v_in);
+	}
+}

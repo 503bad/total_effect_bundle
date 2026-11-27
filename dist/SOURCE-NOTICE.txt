@@ -1,0 +1,20 @@
+Total Effect Bundle for OBS Studio
+==================================
+
+The plugin binary (total-effect-bundle.dll) is free software licensed under
+the GNU General Public License, version 2 (GPLv2), the same license as OBS
+Studio. It contains the code of Font Effect Tools, Screen Effect Tools and
+Background Effect Tools.
+
+You are entitled to the complete corresponding source code for this binary.
+The source code is published at:
+
+    https://github.com/503bad/total_effect_bundle
+
+A copy of the GPLv2 license text is included as LICENSE and is also available
+at https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+The StreamView Editor server in data\streamview\ is a separate program that
+the plugin starts and talks to over HTTP. It is not covered by the GPL: see
+data\streamview\app\LICENSE for its terms, and THIRD-PARTY-NOTICES.txt for the
+open source components it uses.

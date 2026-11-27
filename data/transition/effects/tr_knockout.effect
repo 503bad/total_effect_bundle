@@ -1,0 +1,122 @@
+// KNOCKOUT (short_edit_b layouts-music.js knockout(), landscape 'line' /
+// 'bleed'): the word is the window onto the video. The ground floods in and
+// the stretched video columns of the current scene compress into the word;
+// the word holds (one letter in the accent, specimen guides along the baseline
+// and cap height), the window cuts to the next scene, then the letters
+// stretch back out into video columns and the ground clears.
+//
+// The word comes from a text-mask texture rendered on the CPU (GDI,
+// teb-transition.c). Without one (other platforms) the letters are plain bars.
+// opt.x = size (0 fits the frame, 1 large and cut off by the frame edges)
+#include "tr_common.effect"
+
+uniform texture2d tex_mask;
+uniform float4 mask_info;  // x word ok, y letters, z digits ok, w unused
+uniform float4 mask_word;  // word ink box in the atlas (u0, v0, u1, v1)
+uniform float4 glyph_x[4]; // right edge of letter i across the ink box (0..1); unused = 2
+
+#define MASK_ASPECT 2.0     // atlas width / height
+
+float inExpoE(float p) { return p <= 0.0 ? 0.0 : exp2(10.0 * (min(p, 1.0) - 1.0)); }
+
+float wordAspect()
+{
+	if (mask_info.x < 0.5)
+		return 3.2;
+	float2 s = mask_word.zw - mask_word.xy;
+	return s.x / max(s.y, 1e-4) * MASK_ASPECT;
+}
+
+float letterCount() { return mask_info.x > 0.5 ? max(mask_info.y, 1.0) : 4.0; }
+
+/* letter index at t.x (0..1 across the word) */
+float letterAt(float tx)
+{
+	if (mask_info.x < 0.5)
+		return floor(sat1(tx) * 4.0 - 1e-4);
+	float idx = 0.0;
+	for (int j = 0; j < 4; j++) {
+		float4 g = glyph_x[j];
+		idx += (tx > g.x ? 1.0 : 0.0) + (tx > g.y ? 1.0 : 0.0) + (tx > g.z ? 1.0 : 0.0) + (tx > g.w ? 1.0 : 0.0);
+	}
+	return min(idx, letterCount() - 1.0);
+}
+
+/* coverage of the word at t (0..1 over the ink box) */
+float wordCov(float2 t)
+{
+	if (t.x < 0.0 || t.y < 0.0 || t.x > 1.0 || t.y > 1.0)
+		return 0.0;
+	if (mask_info.x < 0.5) {
+		float f = frac(t.x * 4.0);
+		return (f > 0.08 && f < 0.92) ? 1.0 : 0.0;
+	}
+	return tex_mask.Sample(textureSampler, lerp(mask_word.xy, mask_word.zw, t)).r;
+}
+
+float4 PSKnockout(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float Mg = 96.0 * u;
+	bool bleed = opt.x > 0.5;
+
+	// the word's box on screen
+	float asp = wordAspect();
+	float hW = min(0.6 * H, (W - 2.0 * Mg) / asp);
+	if (bleed)
+		hW = 0.78 * H;
+	float wW = hW * asp;
+	float over = max(0.0, wW - (W - 2.0 * Mg));
+	float drift = bleed ? over * 0.5 * (1.0 - 2.0 * smoothstep(0.0, 1.0, prog)) : 0.0;
+	float2 c0 = res * 0.5;
+	float2 b0 = float2(c0.x - wW * 0.5 + drift, c0.y - hW * 0.5);
+
+	// stretch into video columns at the ends, compressed into the word between
+	float pIn = 1.0 - snapE(win(prog, 0.0, 0.32), 1.3);
+	float pOut = inExpoE(win(prog, 0.56, 0.86));
+	float s = max(pIn, pOut);
+	float2 sc = float2(1.0 - s * 0.18, 1.0 + s * 9.0);
+	float2 lp = c0 + (px - c0) / sc;
+	float2 t = (lp - b0) / float2(wW, hW);
+	float cov = wordCov(t);
+
+	// the window: the current scene, cut to the next at the cut point
+	float zoom = 1.0 + 0.04 * bell();
+	float2 zq = (c0 + (px - c0) / zoom) / res;
+	float4 col = prog < opt2.z ? sampA(zq) : sampB(zq);
+
+	float gA = win(prog, 0.0, 0.08) * (1.0 - win(prog, 0.84, 1.0));
+	col.rgb = lerp(col.rgb, col_g.rgb, gA * (1.0 - cov));
+
+	// one letter in the accent while the word holds (it hops along on the beat)
+	float accA = 1.0 - smoothstep(0.12, 0.2, s);
+	if (accA > 0.0) {
+		float n = letterCount();
+		float acc = fmod(floor(prog * 8.0), n);
+		float li = letterAt(t.x);
+		if (abs(li - acc) < 0.5)
+			col.rgb = lerp(col.rgb, col_a.rgb, gA * cov * accA);
+	}
+
+	// specimen guides: baseline and cap height, stretched with the word
+	float ga = (1.0 - s) * 0.5 * gA;
+	if (ga > 0.01) {
+		float yb = c0.y + (b0.y + hW - c0.y) * sc.y;
+		float yc = c0.y + (b0.y - c0.y) * sc.y;
+		float gl = max(strokeAA(px.y - yb, 0.75 * u), strokeAA(px.y - yc, 0.75 * u));
+		col.rgb = lerp(col.rgb, col_i.rgb, ga * gl);
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSKnockout(v_in);
+	}
+}

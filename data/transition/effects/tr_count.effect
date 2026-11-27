@@ -1,0 +1,177 @@
+// COUNT (short_edit_b layouts-music.js count(), landscape): the beat numeral
+// is the window onto the video. The transition is one bar of four beats: it
+// flies out of the stroke of "1" (the current scene inside), the numeral rolls
+// over 2, 3 (the window cuts to the next scene), 4, and the bar ends by flying
+// into the stroke of "4" until the next scene fills the frame. The word
+// arrives letter by letter on the beat in the other half, over a beat ruler.
+//
+// Numerals and word come from a text-mask texture rendered on the CPU (GDI,
+// teb-transition.c); without one the numeral is a plain block.
+// opt.x = numeral position (0 lower left, 1 centred in the left half)
+#include "tr_common.effect"
+
+uniform texture2d tex_mask;
+uniform float4 mask_info;  // x word ok, y letters, z digits ok, w unused
+uniform float4 mask_word;  // word ink box in the atlas (u0, v0, u1, v1)
+uniform float4 glyph_x[4]; // right edge of letter i across the ink box (0..1); unused = 2
+uniform float4 dig_box;    // union ink box of the numerals, in the first cell (atlas uv)
+uniform float4 dig_ink[2]; // stroke point of 1..4 inside dig_box (0..1): (1.xy, 2.xy), (3.xy, 4.xy)
+
+#define MASK_ASPECT 2.0     // atlas width / height
+
+float inExpoE(float p) { return p <= 0.0 ? 0.0 : exp2(10.0 * (min(p, 1.0) - 1.0)); }
+
+float wordAspect()
+{
+	if (mask_info.x < 0.5)
+		return 3.2;
+	float2 s = mask_word.zw - mask_word.xy;
+	return s.x / max(s.y, 1e-4) * MASK_ASPECT;
+}
+float digAspect()
+{
+	if (mask_info.z < 0.5)
+		return 0.62;
+	float2 s = dig_box.zw - dig_box.xy;
+	return s.x / max(s.y, 1e-4) * MASK_ASPECT;
+}
+float letterCount() { return mask_info.x > 0.5 ? max(mask_info.y, 1.0) : 4.0; }
+
+float letterAt(float tx)
+{
+	if (mask_info.x < 0.5)
+		return floor(sat1(tx) * 4.0 - 1e-4);
+	float idx = 0.0;
+	for (int j = 0; j < 4; j++) {
+		float4 g = glyph_x[j];
+		idx += (tx > g.x ? 1.0 : 0.0) + (tx > g.y ? 1.0 : 0.0) + (tx > g.z ? 1.0 : 0.0) + (tx > g.w ? 1.0 : 0.0);
+	}
+	return min(idx, letterCount() - 1.0);
+}
+
+float wordCov(float2 t)
+{
+	if (t.x < 0.0 || t.y < 0.0 || t.x > 1.0 || t.y > 1.0)
+		return 0.0;
+	if (mask_info.x < 0.5) {
+		float f = frac(t.x * 4.0);
+		return (f > 0.08 && f < 0.92) ? 1.0 : 0.0;
+	}
+	return tex_mask.Sample(textureSampler, lerp(mask_word.xy, mask_word.zw, t)).r;
+}
+
+/* coverage of numeral d (0..3 = "1".."4") at t (0..1 over the numeral box) */
+float digitCov(float d, float2 t)
+{
+	if (t.x < 0.0 || t.y < 0.0 || t.x > 1.0 || t.y > 1.0)
+		return 0.0;
+	if (mask_info.z < 0.5)
+		return insideAA(sdBox(t * 400.0, float2(200.0, 200.0), float2(150.0, 190.0)));
+	float2 q = lerp(dig_box.xy, dig_box.zw, t) + float2(d * 0.25, 0.0);
+	return tex_mask.Sample(textureSampler, q).r;
+}
+
+float2 inkOf(float d)
+{
+	if (mask_info.z < 0.5)
+		return float2(0.5, 0.5);
+	if (d < 0.5)
+		return dig_ink[0].xy;
+	if (d < 1.5)
+		return dig_ink[0].zw;
+	if (d < 2.5)
+		return dig_ink[1].xy;
+	return dig_ink[1].zw;
+}
+
+float4 PSCount(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float Mg = 96.0 * u;
+	bool low = opt.x < 0.5;
+
+	// beat within the bar
+	float bt = sat1(prog) * 4.0;
+	float bi = min(floor(bt), 3.0);
+	float ls = bt - bi; // 0..1 within the beat
+
+	// the numeral box: the left half
+	float da = digAspect();
+	float hN = min(0.72 * H, 0.44 * W / da);
+	float wN = hN * da;
+	float2 n0 = low ? float2(Mg + 20.0 * u, H - 110.0 * u - hN) : float2(0.26 * W - wN * 0.5, 0.5 * H - hN * 0.5);
+
+	// fly out of the stroke of "1", into the stroke of "4"
+	float z = 1.0;
+	float2 anchor = res * 0.5;
+	float zout = bi < 0.5 ? 1.0 - sat1(ls / 0.92) : 0.0;
+	float zin = bi > 2.5 ? win(ls, 0.32, 1.0) : 0.0;
+	if (zout > 0.0 || zin > 0.0) {
+		anchor = n0 + inkOf(bi) * float2(wN, hN);
+		z = zin > 0.0 ? pow(60.0, inExpoE(zin)) : pow(60.0, 1.0 - outExpo(1.0 - zout));
+	}
+	float2 lp = anchor + (px - anchor) / z;
+	float2 t = (lp - n0) / float2(wN, hN);
+
+	// the numeral rolls over on each beat: the old one up and out, the new one up from below
+	float cov;
+	if (bi < 0.5) {
+		cov = digitCov(0.0, t);
+	} else {
+		float kin = snapE(sat1(ls / 0.72), 1.1);
+		float kout = snapE(sat1(ls / 0.6), 1.1);
+		cov = max(digitCov(bi, t - float2(0.0, 1.0 - kin)), digitCov(bi - 1.0, t + float2(0.0, kout)));
+		cov *= (t.y >= 0.0 && t.y <= 1.0) ? 1.0 : 0.0; // clipped to the line box
+	}
+
+	// the window: the current scene, cut to the next at the cut point
+	float4 col = prog < opt2.z ? sampA(uv) : sampB(uv);
+	float gA = win(prog, 0.0, 0.05) * (1.0 - win(prog, 0.95, 1.0));
+	col.rgb = lerp(col.rgb, col_g.rgb, gA * (1.0 - cov));
+
+	// the word in the right half: letters arrive beat by beat, the newest in the accent
+	float wx = 0.53 * W, wWm = 0.47 * W - Mg;
+	float wa = wordAspect();
+	float hw = min(0.21 * H, wWm / wa);
+	float ww = hw * wa;
+	float2 w0 = float2(wx, 0.5 * H - hw * 0.5);
+	float2 wt = (px - w0) / float2(ww, hw);
+	float n = letterCount();
+	if (wt.x >= 0.0 && wt.x <= 1.0 && wt.y >= 0.0 && wt.y <= 1.0) {
+		float li = letterAt(wt.x);
+		float lb = floor(li * 4.0 / n);
+		float rin = snapE(sat1((bt - lb - 0.08 - fmod(li, 3.0) * 0.06) / 0.76), 1.1);
+		float rout = bi > 2.5 ? snapE(win(ls, 0.45, 0.9), 1.0) : 0.0;
+		float wc = bt >= lb ? wordCov(wt - float2(0.0, 1.0 - rin) + float2(0.0, rout)) : 0.0;
+		float newest = min(floor((bi + 1.0) * n / 4.0 - 1e-3), n - 1.0);
+		float3 ink = abs(li - newest) < 0.5 ? col_a.rgb : col_i.rgb;
+		col.rgb = lerp(col.rgb, ink, gA * wc);
+	}
+
+	// beat ruler under the word: four segments fill on the beat
+	float ry = w0.y + hw + 34.0 * u;
+	if (px.y >= ry && px.y <= ry + 3.0 * u && px.x >= wx && px.x <= wx + wWm) {
+		float k = min(floor((px.x - wx) / (wWm / 4.0)), 3.0);
+		float x0 = wx + k * (wWm / 4.0);
+		float grow = abs(k - bi) < 0.5 ? snapE(sat1(ls / 0.6), 1.0) : 1.0;
+		float segW = (wWm / 4.0 - 10.0 * u) * (k <= bi ? grow : 1.0);
+		if (px.x - x0 <= segW) {
+			float3 rc = abs(k - bi) < 0.5 ? col_a.rgb : col_i.rgb;
+			float ra = k <= bi ? 1.0 : 0.25;
+			col.rgb = lerp(col.rgb, rc, gA * ra);
+		}
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCount(v_in);
+	}
+}

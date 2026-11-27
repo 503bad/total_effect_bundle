@@ -1,0 +1,76 @@
+// FLAT DOTS (short_edit_b layouts-flat.js FAM.dissolve 映像の粒子, landscape):
+// scene A breaks into a field of small video dots (windows onto the fixed
+// picture). The dots burst outward and swirl, each dot changes to scene B
+// while it flies, then the field snaps back and the dots close up into B.
+// The swirl is one smooth field (rotation + push around the centre), so a
+// pixel is mapped back analytically and only its 3x3 neighbourhood is tested.
+// opt.x = dot shape (0 round, 1 square), opt.y = dot size (px at 1080)
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float4 PSFlDots(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool square = opt.x > 0.5;
+	float stepPx = max(opt.y, 12.0) * u;
+	float2 C = res * 0.5;
+	float R = 0.5 * length(res);
+	float swirl = rnd(1.0, 50.0) < 0.5 ? 2.0 : -2.5;
+
+	// shrink into dots, burst, snap back, close up
+	float s1 = snapE(win(prog, 0.0, 0.18), 1.1);
+	float s2 = snapE(win(prog, 0.82, 1.0), 1.0);
+	float A = prog < 0.5 ? inCubic(win(prog, 0.1, 0.5)) : 1.0 - snapE(win(prog, 0.5, 0.86), 1.1);
+	float rc = square ? 0.52 * stepPx : 0.72 * stepPx;
+	float rm = square ? 0.40 * stepPx : 0.45 * stepPx;
+	float rad = lerp(lerp(rc, rm, s1), rc, s2);
+	float push = 1.0 + 0.35 * A;
+
+	// map the pixel back through the swirl to find its home cell
+	float2 v = (px - C) / push;
+	float r0 = length(v);
+	float phi = A * swirl * (1.0 - 0.5 * sat1(r0 / R));
+	float2 h = C + rot2(v, -phi);
+	float2 g = floor((h - C) / stepPx + 0.5);
+
+	float best = 1e9, bestId = 0.0;
+	for (int j = 0; j < 9; j++) {
+		float2 gg = g + float2(fmod((float)j, 3.0) - 1.0, floor((float)j / 3.0) - 1.0);
+		float id = gg.x * 157.0 + gg.y * 311.0;
+		float2 hc = gg * stepPx;
+		float ph = A * swirl * (1.0 - 0.5 * sat1(length(hc) / R));
+		float2 jit = (float2(rnd(id, 51.0), rnd(id, 52.0)) - 0.5) * 0.9 * stepPx * abs(A);
+		float2 dc = C + rot2(hc, ph) * push + jit;
+		float d = square ? sdBox(px, dc, float2(rad, rad)) : length(px - dc) - rad;
+		if (d < best) {
+			best = d;
+			bestId = id;
+		}
+	}
+
+	float4 cA = sampA(uv);
+	float4 cB = sampB(uv);
+	float4 under = prog < 0.5 ? cA : cB;
+	float4 col = lerp(under, float4(col_g.rgb, 1.0), sat1(s1) * (1.0 - sat1(s2)));
+	// each dot changes scene while it flies
+	float ts = 0.38 + 0.24 * rnd(bestId, 53.0);
+	float4 dotC = prog > ts ? cB : cA;
+	col = lerp(col, dotC, insideAA(best));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlDots(v_in);
+	}
+}

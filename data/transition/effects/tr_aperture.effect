@@ -1,0 +1,88 @@
+// APERTURE (short_edit_b layouts-music.js aperture(), landscape AP_L):
+// one rectangular window onto the next scene re-proportions on every beat,
+// then opens to full bleed. Offset keyline, ruler ticks and a marker that pops
+// on the beat. opt.x = set (0 upper, 1 lower, 2 column, 3 center)
+#include "tr_common.effect"
+
+/* x, y, w, h (fractions of the frame) */
+float4 apRect(float i)
+{
+	if (i > 2.5)
+		return float4(0.0, 0.0, 1.0, 1.0);
+	float v = opt.x;
+	if (v < 0.5) {
+		if (i < 0.5) return float4(0.04, 0.09, 0.56, 0.82);
+		if (i < 1.5) return float4(0.22, 0.09, 0.38, 0.58);
+		return float4(0.04, 0.32, 0.42, 0.59);
+	}
+	if (v < 1.5) {
+		if (i < 0.5) return float4(0.40, 0.09, 0.56, 0.82);
+		if (i < 1.5) return float4(0.40, 0.33, 0.38, 0.58);
+		return float4(0.54, 0.09, 0.42, 0.59);
+	}
+	if (v < 2.5) {
+		if (i < 0.5) return float4(0.04, 0.42, 0.92, 0.50);
+		if (i < 1.5) return float4(0.04, 0.60, 0.92, 0.32);
+		return float4(0.30, 0.42, 0.50, 0.50);
+	}
+	if (i < 0.5) return float4(0.38, 0.12, 0.58, 0.76);
+	if (i < 1.5) return float4(0.52, 0.08, 0.30, 0.84);
+	return float4(0.36, 0.30, 0.60, 0.40);
+}
+
+float4 PSAperture(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+
+	float i = prog < 0.16 ? 0.0 : (prog < 0.32 ? 1.0 : (prog < 0.48 ? 2.0 : 3.0));
+	float s0 = i < 0.5 ? 0.0 : (i < 1.5 ? 0.16 : (i < 2.5 ? 0.32 : 0.48));
+	float sl = i < 2.5 ? 0.16 : 0.52;
+	float ls = (prog - s0) / sl;
+	float k = snapE(sat1(ls / 0.75), 1.2);
+	float4 r0 = apRect(0.0);
+	float4 prevR = i < 0.5 ? float4(r0.x + r0.z * 0.5, r0.y + r0.w * 0.5, 0.0, 0.0) : apRect(i - 1.0);
+	float4 R = lerp(prevR, apRect(i), k);
+	float2 xy = R.xy * res, wh = R.zw * res;
+	float2 cen = xy + wh * 0.5;
+
+	float d = sdBox(px, cen, wh * 0.5);
+	float4 outside = groundOver(sampA(uv), 0.88 * win(prog, 0.0, 0.12));
+	// the picture drifts with the window (parallax) and settles when open
+	float open = win(prog, 0.48, 1.0);
+	float zoom = lerp(1.04, 1.0, open);
+	float2 shift = (cen - res * 0.5) * 0.06 * (1.0 - open);
+	float4 inside = sampB((cen + shift + (px - cen) / zoom) / res);
+	float4 col = lerp(outside, inside, insideAA(d));
+
+	// designed edges while the window is not open
+	float deco = (1.0 - win(prog, 0.5, 0.64)) * win(prog, 0.0, 0.05);
+	if (deco > 0.0) {
+		float off = 14.0 * u;
+		float dk = sdBox(px, cen, wh * 0.5 + off);
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.5 * deco * strokeAA(dk, 0.75 * u));
+		// ruler ticks under the window
+		float ty = xy.y + wh.y + 24.0 * u;
+		if (px.x >= xy.x && px.x <= xy.x + wh.x && px.y >= ty && px.y <= ty + 8.0 * u) {
+			float m = fmod(px.x - xy.x, 18.0 * u);
+			if (m < 1.5 * u)
+				col.rgb = lerp(col.rgb, col_i.rgb, 0.6 * deco);
+		}
+		// marker that pops on the beat at the top-right corner
+		float ps = 18.0 * u * outBack(sat1(ls / 0.32), 2.4); // first third of the beat
+		float2 mc = float2(xy.x + wh.x + off, xy.y - off);
+		float md = sdBox(px, mc, float2(ps, ps) * 0.5);
+		col.rgb = lerp(col.rgb, col_a.rgb, deco * insideAA(md));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSAperture(v_in);
+	}
+}

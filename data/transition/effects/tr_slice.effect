@@ -1,0 +1,67 @@
+// SLICE (short_edit_b layouts-music.js slice()):
+// strips push the next scene in, staggered, in alternating directions, with a
+// short motion-blur trail and hairlines between the strips.
+// opt.x = direction (0 vertical strips moving up/down, 1 horizontal strips moving left/right)
+// opt.y = number of strips
+#include "tr_common.effect"
+
+float4 PSSlice(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool horiz = opt.x > 0.5;
+	float n = max(opt.y, 2.0);
+
+	// across = position across the strips, along = direction the strips move
+	float across = horiz ? px.y : px.x;
+	float along = horiz ? px.x : px.y;
+	float acrossLen = horiz ? res.y : res.x;
+	float span = horiz ? res.x : res.y;
+	float sw = acrossLen / n;
+	float j = min(floor(across / sw), n - 1.0);
+
+	float stagger = 0.3 / n;
+	float pr = sat1((prog - j * stagger) / (1.0 - 0.3));
+	float k = snapE(pr, 1.15);
+	float dir = fmod(j, 2.0) > 0.5 ? 1.0 : -1.0;
+	float offB = dir * span * (1.0 - k);
+	float offA = offB - dir * span;
+	float vel = 1.0 - outExpo(pr);
+
+	// which scene is under this pixel along the strip
+	float aB = along - offB;
+	float aA = along - offA;
+	float2 uvB = horiz ? float2(aB, px.y) / res : float2(px.x, aB) / res;
+	float2 uvA = horiz ? float2(aA, px.y) / res : float2(px.x, aA) / res;
+	float4 col;
+	if (aB >= 0.0 && aB < span)
+		col = sampB(uvB);
+	else
+		col = sampA(uvA);
+
+	// motion trail of the incoming scene
+	if (vel > 0.05) {
+		for (int q = 1; q < 4; q++) {
+			float g = along - (offB + dir * (float)q * vel * 70.0 * u);
+			if (g >= 0.0 && g < span) {
+				float2 uvG = horiz ? float2(g, px.y) / res : float2(px.x, g) / res;
+				col = lerp(col, sampB(uvG), 0.25);
+			}
+		}
+	}
+
+	// hairline between strips
+	float edge = abs(across - j * sw);
+	col.rgb = lerp(col.rgb, col_i.rgb, 0.14 * bell() * (1.0 - smoothstep(0.5 * u, 1.5 * u, edge)));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSlice(v_in);
+	}
+}

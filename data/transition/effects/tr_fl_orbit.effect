@@ -1,0 +1,100 @@
+// FLAT ORBIT (short_edit_b layouts-flat.js FAM.orbit 映像の公転, landscape):
+// scene A closes into a disc right of centre (the rest turns to the flat
+// ground), seven discs of scene B grow on an elliptic orbit around it and hop
+// three stations with squash & stretch; on the second hop scene B irises open
+// inside the centre disc, then the satellites drop away and the centre disc
+// opens to the full frame.
+// opt.x = 0 clockwise windows, 1 counter-clockwise windows,
+//         2 clockwise thumbnails, 3 counter-clockwise thumbnails
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float4 PSFlOrbit(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float v = opt.x;
+	float dir = (v < 0.5 || (v > 1.5 && v < 2.5)) ? 1.0 : -1.0;
+	bool thumb = v > 1.5;
+
+	float2 C = float2(0.62 * res.x, 0.5 * res.y);
+	float rx = 0.292 * res.x, ry = 0.324 * res.y;
+	float Rfull = length(max(C, res - C)) + 2.0;
+	float R0 = 0.296 * res.y, rs0 = 0.139 * res.y;
+
+	// three hops
+	float hp = 0.0, vel = 0.0;
+	for (int k = 0; k < 3; k++) {
+		float ts = 0.28 + 0.14 * (float)k;
+		float p = sat1((prog - ts) / 0.13);
+		hp += snapE(p, 1.25);
+		if (p > 0.0 && p < 1.0)
+			vel = (1.0 - outExpo(p)) * sat1(p * 20.0);
+	}
+
+	// centre disc: A closes in, B irises open inside it, then it opens to the frame
+	float R = lerp(Rfull, R0, snapE(win(prog, 0.02, 0.22), 1.1));
+	R = lerp(R, Rfull, snapE(win(prog, 0.72, 0.98), 1.0));
+	float Ri = R * snapE(win(prog, 0.40, 0.56), 1.2);
+
+	float4 cA = sampA(uv);
+	float4 cB = sampB(uv);
+	float g = snapE(win(prog, 0.0, 0.18), 1.0);
+	float4 col = groundOver(cA, 0.94 * g);
+
+	// orbit hairline + accent dot
+	float fade = win(prog, 0.05, 0.2) * (1.0 - win(prog, 0.64, 0.78));
+	float de = (length((px - C) / float2(rx, ry)) - 1.0) * min(rx, ry);
+	col.rgb = lerp(col.rgb, col_i.rgb, 0.3 * fade * strokeAA(de, 0.75 * u));
+
+	float dc = length(px - C);
+	col = lerp(col, cA, insideAA(dc - R));
+	if (Ri > 0.5)
+		col = lerp(col, cB, insideAA(dc - Ri));
+	col.rgb = lerp(col.rgb, col_a.rgb, fade * insideAA(length(px - C - float2(0.0, -(R + 34.0 * u))) - 9.0 * u));
+
+	// the seven satellites
+	float shrink = inCubic(win(prog, 0.68, 0.82));
+	float bestD = 1e9;
+	float2 bestL = float2(0.0, 0.0);
+	for (int j = 0; j < 7; j++) {
+		float fj = (float)j;
+		float gr = snapE(win(prog, 0.08 + fj * 0.015, 0.26 + fj * 0.015), 1.3);
+		float rs = rs0 * gr * (1.0 - shrink);
+		if (rs < 0.5)
+			continue;
+		float a = (hp * dir + fj) * (TR_PI * 2.0 / 7.0) - TR_PI * 0.5;
+		float2 pos = C + float2(cos(a) * rx, sin(a) * ry);
+		float st = 1.0 + vel * 0.28;
+		float tang = a + TR_PI * 0.5;
+		float2 lr = rot2(px - pos, -tang);
+		lr = float2(lr.x / st, lr.y * st);
+		float d = length(lr) - rs;
+		if (d < bestD) {
+			bestD = d;
+			bestL = rot2(lr, tang);
+		}
+	}
+	if (bestD < 1.0) {
+		float4 sc = cB;
+		if (thumb)
+			sc = sampB(0.5 + bestL / (2.3 * rs0 * float2(1.0, res.y / res.x)));
+		col = lerp(col, sc, insideAA(bestD));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlOrbit(v_in);
+	}
+}

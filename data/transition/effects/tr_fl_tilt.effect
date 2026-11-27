@@ -1,0 +1,82 @@
+// FLAT TILT (short_edit_b layouts-flat.js FAM.tilt 映像の傾斜帯, landscape):
+// the frame is cut into tilted bands. Band after band (top to bottom) whips
+// out sideways with scene A and slides back in from the same side carrying
+// scene B, snapping into place; one band keeps an accent rule along its edge.
+// carry: the picture travels with the band; window: the band is a moving
+// window onto the fixed picture.
+// opt.x = 0 lean left / carry, 1 lean right / carry, 2 lean left / window, 3 lean right / window
+// opt.y = number of bands
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float4 PSFlTilt(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float n = clamp(opt.y, 3.0, 10.0);
+	float v = opt.x;
+	float ang = (v < 0.5 || (v > 1.5 && v < 2.5)) ? -0.2 : 0.16;
+	bool carry = v < 1.5;
+
+	float2 C = res * 0.5;
+	float2 q = rot2(px - C, -ang);
+	float total = res.y * abs(cos(ang)) + res.x * abs(sin(ang)) + 4.0;
+	float bh = total / n;
+	float j = clamp(floor((q.y + total * 0.5) / bh), 0.0, n - 1.0);
+	float yc = -total * 0.5 + (j + 0.5) * bh;
+
+	float m = win(prog, 0.0, 0.06) * (1.0 - win(prog, 0.94, 1.0));
+	float gap = 18.0 * u * m;
+	float dy = abs(q.y - yc) - (bh * 0.5 - gap * 0.5);
+
+	// whip out (accelerating), then slide back with the next scene (snap)
+	float dir = fmod(j, 2.0) > 0.5 ? 1.0 : -1.0;
+	float ts = 0.04 + (j / max(n - 1.0, 1.0)) * 0.46;
+	float diag = length(res);
+	float Lh = 0.55 * diag;
+	float D = carry ? 1.1 * diag : 2.0 * Lh + 10.0;
+	float po = sat1((prog - ts) / 0.18);
+	float pb = sat1((prog - ts - 0.22) / 0.26);
+	bool phaseB = prog >= ts + 0.22;
+	float dx = phaseB ? (1.0 - snapE(pb, 1.2)) * dir * D : po * po * dir * D;
+
+	float4 ground = float4(col_g.rgb, 1.0);
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 bg = lerp(under, ground, m);
+
+	float4 bandC;
+	if (carry) {
+		float2 src = C + rot2(float2(q.x - dx, q.y), ang);
+		float2 suv = src / res;
+		bool inside = suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0;
+		bandC = phaseB ? sampB(suv) : sampA(suv);
+		if (!inside)
+			bandC = ground;
+	} else {
+		bandC = phaseB ? sampB(uv) : sampA(uv);
+		bandC = lerp(ground, bandC, insideAA(abs(q.x - dx) - Lh));
+	}
+	// the accent rule along the lower edge of the middle band
+	float jm = floor(n * 0.5);
+	if (abs(j - jm) < 0.5) {
+		float yr = yc + bh * 0.5 - gap * 0.5 - 5.0 * u;
+		bandC.rgb = lerp(bandC.rgb, col_a.rgb, bell() * strokeAA(q.y - yr, 3.0 * u));
+	}
+	float4 col = lerp(bg, bandC, insideAA(dy));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlTilt(v_in);
+	}
+}

@@ -1,0 +1,63 @@
+// BLINDS (short_edit_b layouts-beat.js MOTION 'blinds' drawL):
+// ground-coloured slats close over the picture in beat steps (each step a snap,
+// staggered slat by slat), shut completely, and open again on scene B.
+// Open amount per beat: 1 -> .55 -> .78 -> 0 (cut) -> .4 -> .75 -> 1
+// opt.x = direction (0 vertical slats, 1 horizontal slats), opt.y = slats
+#include "tr_common.effect"
+
+float blStop(float i)
+{
+	if (i < 0.5) return 1.0;
+	if (i < 1.5) return 0.55;
+	if (i < 2.5) return 0.78;
+	if (i < 3.5) return 0.0;
+	if (i < 4.5) return 0.4;
+	if (i < 5.5) return 0.75;
+	return 1.0;
+}
+
+float4 PSBlinds(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool hz = opt.x > 0.5;
+	float n = max(opt.y, 2.0);
+	float across = hz ? px.y : px.x;
+	float acrossLen = hz ? res.y : res.x;
+	float sw = acrossLen / n;
+	float j = min(floor(across / sw), n - 1.0);
+	float inS = across - j * sw;
+
+	// six steps, slats staggered by up to 0.3 of a step
+	float steps = 6.0;
+	float dj = j / max(n - 1.0, 1.0) * 0.3;
+	float seg = clamp(sat1(prog) * (steps + 0.3) - dj, 0.0, steps);
+	float i = min(floor(seg), steps);
+	float lk = sat1((seg - i) / 0.55);
+	float o = lerp(blStop(i), blStop(i + 1.0), snapE(lk, 1.3));
+	bool useB = seg >= 3.0;
+
+	float z = 1.0 + 0.04 * bell();
+	float2 c = res * 0.5;
+	float2 src = (c + (px - c) / z) / res;
+	float4 col = useB ? sampB(src) : sampA(src);
+
+	// the slat (ground), centred in its cell
+	float hwid = (sw * 0.5 + 1.0) * sat1(1.0 - o); // +1 px: no seam when shut
+	float dd = abs(inS - sw * 0.5) - hwid;
+	if (hwid > 0.0) {
+		col.rgb = lerp(col.rgb, col_g.rgb, insideAA(dd));
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.35 * bell() * strokeAA(dd, 0.6 * u));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBlinds(v_in);
+	}
+}

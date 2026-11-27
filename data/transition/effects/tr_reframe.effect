@@ -1,0 +1,88 @@
+// BEAT REFRAME (short_edit_b layouts-beat.js MOTION 'reframe' drawL):
+// the picture punches in (1.55x) inside a window and re-frames on every beat
+// with a snap and a short echo; accent crop brackets lead the move in the
+// opposite direction. Scene A is re-framed twice, the cut lands on the third
+// beat, scene B is re-framed and the window opens back to full bleed.
+// opt.x = window (0 landscape window at the left, 1 full frame)
+#include "tr_common.effect"
+
+/* pan stops (fraction of the frame), landscape list */
+float2 rfPan(float i)
+{
+	if (i < 0.5) return float2(0.0, 0.0);
+	if (i < 1.5) return float2(-0.12, -0.08);
+	if (i < 2.5) return float2(0.10, 0.08);
+	if (i < 3.5) return float2(-0.04, 0.12);
+	return float2(0.0, 0.0);
+}
+
+float4 rfPic(float2 src, bool useB)
+{
+	return useB ? sampB(src / res) : sampA(src / res);
+}
+
+float4 PSReframe(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool full = opt.x > 0.5;
+
+	// window in / out (zero at both ends: full bleed)
+	float m = min(snapE(win(prog, 0.0, 0.16), 1.2), 1.0 - snapE(win(prog, 0.84, 1.0), 1.0));
+	float zm = min(snapE(win(prog, 0.0, 0.2), 1.1), 1.0 - snapE(win(prog, 0.8, 1.0), 1.0));
+	float4 R = full ? float4(0.0, 0.0, 1.0, 1.0) : float4(0.04, 0.12, 0.6, 0.76);
+	R = lerp(float4(0.0, 0.0, 1.0, 1.0), R, m);
+	float2 xy = R.xy * res, wh = R.zw * res;
+	float2 wc = xy + wh * 0.5;
+
+	// four beats between 0.1 and 0.9, the cut at the start of the third (0.5)
+	float n = 4.0;
+	float seg = win(prog, 0.1, 0.9) * n;
+	float i = min(floor(seg), n);
+	float lk = sat1((seg - i) / 0.7);
+	float2 pan = lerp(rfPan(i), rfPan(i + 1.0), snapE(lk, 1.2)) * zm;
+	float v = (prog > 0.1 && i < n - 0.5) ? 1.0 - outExpo(lk) : 0.0;
+	bool useB = prog >= 0.5;
+	float z = lerp(1.0, 1.55, zm);
+
+	float d = sdBox(px, wc, wh * 0.5);
+	float4 col;
+	if (d > 0.0) {
+		col = groundOver(useB ? sampB(uv) : sampA(uv), m);
+	} else {
+		float2 src = res * 0.5 + (px - wc) / z - pan * res;
+		col = rfPic(src, useB);
+		// echo of the move
+		if (v > 0.05) {
+			float2 mv = normalize(rfPan(i + 1.0) - rfPan(i) + float2(0.0001, 0.0));
+			for (int q = 1; q < 4; q++)
+				col = lerp(col, rfPic(src - mv * (float)q * v * 40.0 * u, useB), 0.25);
+		}
+	}
+
+	// crop brackets leading the move
+	float gb = sat1(zm * 1.5);
+	if (gb > 0.0) {
+		float2 bc = wc - pan * 400.0 * u;
+		float2 hb = float2(150.0, 100.0) * u;
+		float L = 40.0 * u, hw = 1.5 * u;
+		float2 q2 = abs(px - bc);
+		float d1 = sdBox(q2, float2(hb.x - L * 0.5, hb.y), float2(L * 0.5 + hw, hw));
+		float d2 = sdBox(q2, float2(hb.x, hb.y - L * 0.5), float2(hw, L * 0.5 + hw));
+		col.rgb = lerp(col.rgb, col_a.rgb, gb * insideAA(min(d1, d2)));
+	}
+	// keyline of the window
+	if (!full)
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.4 * m * strokeAA(d, 0.75 * u));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSReframe(v_in);
+	}
+}

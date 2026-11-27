@@ -1,0 +1,79 @@
+// FLAT COLUMNS (short_edit_b layouts-flat.js FAM.stack 映像の柱, landscape):
+// the frame splits into a row of columns. Pillars of scene B rise inside the
+// columns from the bottom and jump to a new contour on every beat (staggered
+// snap), with scene A still standing above them, until the pillars reach the
+// top and the columns close up into scene B.
+// opt.x = 0 square tops / window, 1 round tops / window,
+//         2 square tops / rising picture, 3 round tops / rising picture
+// opt.y = number of columns
+#include "tr_common.effect"
+
+float4 PSFlColumns(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float n = clamp(opt.y, 3.0, 24.0);
+	bool round_ = opt.x > 0.5 && opt.x < 1.5 || opt.x > 2.5;
+	bool carry = opt.x > 1.5;
+
+	float m = win(prog, 0.0, 0.08) * (1.0 - win(prog, 0.88, 1.0));
+	float x0 = 50.0 * u * m, gap = 14.0 * u * m, gapAb = 10.0 * u * m;
+	float bw = (res.x - 2.0 * x0 - gap * (n - 1.0)) / n;
+	float j = clamp(floor((px.x - x0 + gap * 0.5) / (bw + gap)), 0.0, n - 1.0);
+	float cx = x0 + j * (bw + gap) + bw * 0.5;
+	float dx = abs(px.x - cx) - bw * 0.5;
+
+	// height of this pillar: four beats to random levels, then past the top
+	float st = (j / max(n - 1.0, 1.0)) * 0.06;
+	float L0 = -0.02;
+	float L1 = 0.10 + 0.30 * rnd(j, 1.0);
+	float L2 = 0.35 + 0.30 * rnd(j, 2.0);
+	float L3 = 0.62 + 0.25 * rnd(j, 3.0);
+	float L4 = 1.0 + 60.0 * u / res.y;
+	float h = L0;
+	h += (L1 - L0) * snapE(sat1((prog - 0.08 - st) / 0.15), 1.3);
+	h += (L2 - L1) * snapE(sat1((prog - 0.25 - st) / 0.15), 1.3);
+	h += (L3 - L2) * snapE(sat1((prog - 0.42 - st) / 0.15), 1.3);
+	h += (L4 - L3) * snapE(sat1((prog - 0.59 - st) / 0.15), 1.3);
+	float hpx = h * res.y;
+	float topY = res.y - hpx;
+
+	// pillar SDF (rounded top only), positive above the top
+	float rr = round_ ? min(bw * 0.5, max(hpx, 0.0)) * (1.0 - win(prog, 0.8, 0.95)) : 0.0;
+	float2 q = float2(abs(px.x - cx) - (bw * 0.5 - rr), rr - (px.y - topY));
+	float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr;
+
+	float4 cA = sampA(uv);
+	float2 uvB = uv;
+	if (carry)
+		uvB = float2(uv.x, (px.y - max(topY, 0.0)) / res.y);
+	float4 cB = sampB(uvB);
+	float4 under = prog < 0.5 ? cA : cB;
+	float4 bg = lerp(under, float4(col_g.rgb, 1.0), m);
+
+	float covB = insideAA(d);
+	float covA = insideAA(gapAb - d);
+	float4 cc = lerp(bg, cA, covA);
+	cc = lerp(cc, cB, covB);
+
+	// accent cap on the column of the current beat
+	float beat = floor(sat1((prog - 0.08) / 0.68) * 4.0);
+	float hot = fmod(beat * 3.0 + floor(rnd(2.0, 60.0) * n), n);
+	if (abs(j - hot) < 0.5) {
+		float capY = topY - gapAb - 8.0 * u;
+		float inCap = insideAA(sdBox(px, float2(cx, capY), float2(bw * 0.5, 3.0 * u)));
+		cc.rgb = lerp(cc.rgb, col_a.rgb, inCap * bell());
+	}
+	float4 col = lerp(bg, cc, insideAA(dx));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlColumns(v_in);
+	}
+}

@@ -1,0 +1,116 @@
+// TILE CONSTRUCT (short_edit_b layouts-tile.js construct(), 作図→充填):
+// construction guides draw on the ground while scene A closes from the frame
+// into a geometric shape (equal-area circle / square / hexagon / diamond);
+// the shape turns a quarter, breaks into a 3x3 of video pieces, and the
+// pieces rejoin as the next shape carrying scene B, which turns back upright
+// and opens out to the full frame.
+// opt.x = shape pair (0 circle->hexagon, 1 square->diamond, 2 hexagon->circle, 3 diamond->square)
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+/* iq hexagon with inradius r, flat sides at y = +-r */
+float sdHex(float2 p, float r)
+{
+	float3 k = float3(-0.866025404, 0.5, 0.577350269);
+	p = abs(p);
+	p -= 2.0 * min(dot(k.xy, p), 0.0) * k.xy;
+	p -= float2(clamp(p.x, -k.z * r, k.z * r), r);
+	return length(p) * sign(p.y);
+}
+
+/* equal-area shapes of radius R (layouts-tile.js SH) */
+float sdShape(float kind, float2 p, float R)
+{
+	if (kind < 0.5)
+		return length(p) - R;
+	if (kind < 1.5)
+		return sdBox(p, float2(0.0, 0.0), float2(0.886, 0.886) * R);
+	if (kind < 2.5)
+		return sdHex(p.yx, 1.1 * R * 0.866025); // pointy top
+	return (abs(p.x) + abs(p.y) - 1.253 * R) * 0.707107;
+}
+
+float4 PSTlConstruct(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float v = opt.x;
+	float s1 = v < 0.5 ? 0.0 : (v < 1.5 ? 1.0 : (v < 2.5 ? 2.0 : 3.0));
+	float s2 = v < 0.5 ? 2.0 : (v < 1.5 ? 3.0 : (v < 2.5 ? 0.0 : 1.0));
+	float2 C = res * 0.5;
+	float R = 0.46 * res.y;
+	float cell = 2.6 * R / 3.0;
+
+	float k1 = snapE(win(prog, 0.02, 0.20), 1.15);
+	float turnA = snapE(win(prog, 0.22, 0.34), 1.25) * TR_PI * 0.5;
+	float sp1 = snapE(win(prog, 0.36, 0.48), 1.2);
+	float sp2 = snapE(win(prog, 0.52, 0.64), 1.2);
+	float turnB = (1.0 - snapE(win(prog, 0.66, 0.78), 1.25)) * TR_PI * 0.5;
+	float k3 = snapE(win(prog, 0.80, 0.98), 1.0);
+	bool isB = prog >= 0.5;
+	float spread = isB ? 1.0 - sp2 : sp1;
+	float turn = isB ? turnB : turnA;
+	float kind = isB ? s2 : s1;
+
+	// find the shape-space point under this pixel (through the 3x3 split)
+	float best = 1e9;
+	float2 bestP = rot2(px - C, -turn);
+	if (abs(spread) < 0.0005) {
+		float2 ps = bestP;
+		float dF = sdBox(ps, float2(0.0, 0.0), res * 0.5);
+		float dS = sdShape(kind, ps, R);
+		best = isB ? lerp(dS, dF, k3) : lerp(dF, dS, k1);
+	} else {
+		float off = spread * 0.065 * res.y;
+		for (int k = 0; k < 9; k++) {
+			float fk = (float)k;
+			float2 g = float2(fmod(fk, 3.0) - 1.0, floor(fk / 3.0) - 1.0);
+			float tilt = spread * (rnd(fk, isB ? 43.0 : 41.0) - 0.5) * 0.5;
+			float2 pivot = C + rot2(g * cell, turn);
+			float2 p1 = px - rot2(g, turn) * off;
+			float2 p2 = pivot + rot2(p1 - pivot, -tilt);
+			float2 ps = rot2(p2 - C, -turn);
+			float d = max(sdShape(kind, ps, R), sdBox(ps, g * cell, float2(cell, cell) * 0.5));
+			if (d < best) {
+				best = d;
+				bestP = ps;
+			}
+		}
+	}
+
+	float m = win(prog, 0.0, 0.1) * (1.0 - win(prog, 0.9, 1.0));
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 col = lerp(under, float4(col_g.rgb, 1.0), m);
+
+	// construction guides (behind the shape)
+	float gA = 0.7 * win(prog, 0.02, 0.14) * (1.0 - win(prog, 0.70, 0.82));
+	if (gA > 0.0) {
+		float2 dq = px - C;
+		float dg = min(abs(dq.y), abs(dq.x));
+		dg = min(dg, abs(dq.x - dq.y) * 0.707107);
+		dg = min(dg, abs(dq.x + dq.y) * 0.707107);
+		dg = min(dg, abs(length(dq) - 1.22 * R));
+		dg = min(dg, abs(sdBox(dq, float2(0.0, 0.0), float2(1.22, 1.22) * R)));
+		col.rgb = lerp(col.rgb, col_i.rgb, gA * strokeAA(dg, 0.75 * u));
+	}
+
+	float2 suv = (C + bestP) / res;
+	float4 pc = isB ? sampB(suv) : sampA(suv);
+	col = lerp(col, pc, insideAA(best));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlConstruct(v_in);
+	}
+}

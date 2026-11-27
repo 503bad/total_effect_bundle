@@ -1,0 +1,72 @@
+// FOUR PANES (short_edit_b layouts-beat.js MOTION 'quad' drawL):
+// the picture splits into four panes, each punched in (1.7x) on its own
+// detail; one pane per beat turns to scene B (the lit pane is full colour, the
+// others are washed toward the ground), then the panes merge back into one
+// full-bleed picture of B.
+#include "tr_common.effect"
+
+float2 qdPt(float k)
+{
+	if (k < 0.5) return float2(0.30, 0.35);
+	if (k < 1.5) return float2(0.62, 0.40);
+	if (k < 2.5) return float2(0.35, 0.62);
+	return float2(0.66, 0.66);
+}
+
+float4 PSQuad(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+
+	// split amount: 0 = one picture, 1 = four separate panes
+	float sp = min(snapE(win(prog, 0.0, 0.14), 1.2), 1.0 - inCubic(win(prog, 0.84, 1.0)));
+	float gap = 14.0 * u * sp, mg = 40.0 * u * sp;
+	float pw = (res.x - 2.0 * mg - gap) * 0.5;
+	float ph = (res.y - 2.0 * mg - gap) * 0.5;
+	float cx = floor((px.x - mg) / (pw + gap));
+	float cy = floor((px.y - mg) / (ph + gap));
+	cx = clamp(cx, 0.0, 1.0);
+	cy = clamp(cy, 0.0, 1.0);
+	float2 p0 = float2(mg + cx * (pw + gap), mg + cy * (ph + gap));
+	float2 pc = p0 + float2(pw, ph) * 0.5;
+	float k = cx + cy * 2.0;
+
+	// one beat per pane: 0.14 / 0.32 / 0.50 / 0.68
+	float tk = 0.14 + k * 0.18;
+	float act = floor((prog - 0.14) / 0.18);
+	bool useB = prog >= tk;
+	float lk = sat1((prog - tk) / 0.12);
+	float pop = useB ? 1.0 + (1.0 - snapE(lk, 1.6)) * 0.08 : 1.0;
+
+	float d = sdBox(px, pc, float2(pw, ph) * 0.5);
+	float4 col;
+	if (d > 0.0) {
+		col = groundOver(prog < 0.5 ? sampA(uv) : sampB(uv), sp);
+	} else {
+		float2 ac = res * 0.5;
+		float2 pt = lerp(ac, qdPt(k) * res, sp);
+		float2 anchor = lerp(ac, pc, sp);
+		float z = lerp(1.0, 1.7, sp) * pop;
+		float2 src = pt + (px - anchor) / z;
+		col = useB ? sampB(src / res) : sampA(src / res);
+		// the lit pane in full, the others washed
+		bool isLit = abs(act - k) < 0.5;
+		if (!isLit)
+			col.rgb = lerp(col.rgb, col_g.rgb, 0.4 * sp);
+		// pane number marker
+		float2 mc = p0 + float2(22.0, 22.0) * u;
+		float md = sdBox(px, mc, float2(7.0, 7.0) * u);
+		col.rgb = lerp(col.rgb, isLit ? col_a.rgb : col_i.rgb, sp * insideAA(md));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSQuad(v_in);
+	}
+}

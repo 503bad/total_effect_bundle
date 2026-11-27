@@ -1,0 +1,70 @@
+// WAVEFORM SCOPE (short_edit_b layouts-beat.js MOTION 'scope'):
+// an accent playhead runs across the frame over a beat grid; behind it the
+// "sound" draws as a fine waveform and scene B shows through the wave's
+// envelope, which then swells until B fills the frame.
+// opt.x = trace (0 wave, 1 bars: a stepped level meter instead of a smooth wave)
+#include "tr_common.effect"
+
+float scAmp(float x, bool bars)
+{
+	float bw = res.x / 160.0;
+	float t = x / bw;
+	float i0 = floor(t);
+	float a0 = rnd(i0, 51.0), a1 = rnd(i0 + 1.0, 51.0);
+	float f = bars ? 0.0 : t - i0;
+	f = f * f * (3.0 - 2.0 * f);
+	float a = lerp(a0, a1, f);
+	// a slow swell under the fast detail, like a phrase
+	float sw = 0.55 + 0.45 * sin(x / res.x * TR_PI * 3.0 + opt2.y * 2.1);
+	return (0.12 + 0.88 * a * a) * sw;
+}
+
+float4 PSScope(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool bars = opt.x > 0.5;
+	float cy = res.y * 0.5;
+
+	// playhead sweep 0.04 .. 0.64
+	float sp = win(prog, 0.04, 0.64);
+	float xp = sp * (res.x + 40.0 * u) - 20.0 * u;
+	float px_t = 0.04 + sat1((px.x + 20.0 * u) / (res.x + 40.0 * u)) * 0.6;
+	float grow = snapE(sat1((prog - px_t) / 0.12), 1.4);
+	float fillK = snapE(win(prog, 0.62, 1.0), 1.0);
+	float env = grow * scAmp(px.x, bars) * res.y * 0.36 + fillK * res.y * 0.62;
+	float dy = abs(px.y - cy);
+
+	float g = sat1(bell() * 4.0);
+	float4 col;
+	if (dy <= env && prog > px_t)
+		col = sampB(uv);
+	else
+		col = groundOver(sampA(uv), 0.5 * g);
+
+	// the trace on the envelope edge
+	if (prog > px_t)
+		col.rgb = lerp(col.rgb, col_i.rgb, (1.0 - fillK) * g * strokeAA(dy - env, 1.0 * u));
+	// beat grid under the wave
+	float gy = cy + res.y * 0.36 + 10.0 * u;
+	float cell = res.x / 8.0;
+	float kx = floor((px.x + 1.0 * u) / cell);
+	float tx = px.x + 1.0 * u - kx * cell;
+	float th = (fmod(kx, 4.0) < 0.5) ? 20.0 * u : 10.0 * u;
+	if (tx < 2.0 * u && px.y >= gy && px.y <= gy + th)
+		col.rgb = lerp(col.rgb, fmod(kx, 4.0) < 0.5 ? col_a.rgb : col_i.rgb, 0.7 * g * (1.0 - fillK));
+	// playhead
+	if (sp < 1.0 && dy <= res.y * 0.42)
+		col.rgb = lerp(col.rgb, col_a.rgb, g * strokeAA(px.x - xp, 1.5 * u));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSScope(v_in);
+	}
+}

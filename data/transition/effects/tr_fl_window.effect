@@ -1,0 +1,144 @@
+// FLAT WINDOW (short_edit_b layouts-flat.js FAM.window 映像の変形, landscape):
+// the whole frame becomes one big cut-out piece of film that carries scene A.
+// It hops through four shapes (circle, pill, rect, arch ... lying on their
+// side, left of centre) with squash & stretch, leaving a hairline echo of the
+// last shape; on the third hop it flips over like a card and carries scene B,
+// then it opens back out to the full frame.
+// opt.x = shape sequence (0 morph, 1 frame, 2 opening, 3 aperture)
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+/* rounded box with one radius per corner: r = (tl, tr, br, bl), y down */
+float sdRBox4(float2 p, float2 b, float4 r4)
+{
+	float r = p.x > 0.0 ? (p.y > 0.0 ? r4.z : r4.y) : (p.y > 0.0 ? r4.w : r4.x);
+	r = min(r, min(b.x, b.y));
+	float2 q = abs(p) - b + r;
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+/* layouts-flat.js SH (landscape: width and height swapped), in 1080-line px */
+float2 shapeWH(float id)
+{
+	if (id < 0.5) return float2(960.0, 960.0);   // circle
+	if (id < 1.5) return float2(1260.0, 800.0);  // pill
+	if (id < 2.5) return float2(1040.0, 900.0);  // rect
+	if (id < 3.5) return float2(1180.0, 880.0);  // arch
+	if (id < 4.5) return float2(1480.0, 640.0);  // tall
+	return float2(1100.0, 920.0);                // soft
+}
+float4 shapeR(float id)
+{
+	if (id < 0.5 || (id > 0.5 && id < 1.5) || (id > 3.5 && id < 4.5)) return float4(0.5, 0.5, 0.5, 0.5);
+	if (id < 2.5) return float4(0.0, 0.0, 0.0, 0.0);
+	if (id < 3.5) return float4(0.5, 0.5, 0.0, 0.0);
+	return float4(0.18, 0.18, 0.18, 0.18);
+}
+
+/* the shape and move of beat b (0..3) of the chosen sequence */
+float seqId(float b)
+{
+	float v = opt.x;
+	if (v < 0.5) return b < 0.5 ? 0.0 : (b < 1.5 ? 1.0 : (b < 2.5 ? 2.0 : 3.0));
+	if (v < 1.5) return b < 0.5 ? 4.0 : (b < 1.5 ? 0.0 : (b < 2.5 ? 5.0 : 1.0));
+	if (v < 2.5) return b < 0.5 ? 3.0 : (b < 1.5 ? 2.0 : (b < 2.5 ? 0.0 : 4.0));
+	return b < 0.5 ? 1.0 : (b < 1.5 ? 5.0 : (b < 2.5 ? 1.0 : 0.0));
+}
+float3 seqMove(float b)
+{
+	float v = opt.x;
+	if (v < 0.5) return b < 0.5 ? float3(0.0, 0.0, 0.0) : (b < 1.5 ? float3(-40.0, 30.0, -0.08) : (b < 2.5 ? float3(30.0, -20.0, 0.06) : float3(0.0, 20.0, 0.0)));
+	if (v < 1.5) return b < 0.5 ? float3(20.0, 0.0, 0.05) : (b < 1.5 ? float3(-30.0, 20.0, 0.0) : (b < 2.5 ? float3(0.0, -20.0, -0.06) : float3(10.0, 10.0, 0.1)));
+	if (v < 2.5) return b < 0.5 ? float3(0.0, 0.0, 0.0) : (b < 1.5 ? float3(30.0, 10.0, 0.05) : (b < 2.5 ? float3(-20.0, 0.0, 0.0) : float3(0.0, -10.0, -0.05)));
+	return b < 0.5 ? float3(0.0, 0.0, -0.1) : (b < 1.5 ? float3(0.0, 0.0, 0.1) : (b < 2.5 ? float3(0.0, 0.0, 0.0) : float3(0.0, 0.0, 0.2)));
+}
+
+/* keyframe i: 0 and 5 = the full frame, 1..4 = the sequence. box = (cx, cy, w, h) */
+float4 kfBox(float i)
+{
+	if (i < 0.5 || i > 4.5)
+		return float4(res * 0.5, res);
+	float u = u1080();
+	float3 d = seqMove(i - 1.0);
+	float2 wh = shapeWH(seqId(i - 1.0)) * u;
+	return float4(res.x * 0.42 + d.y * u, res.y * 0.5 + d.x * 0.6 * u, wh);
+}
+float4 kfRad(float i)
+{
+	if (i < 0.5 || i > 4.5)
+		return float4(0.0, 0.0, 0.0, 0.0);
+	float2 wh = shapeWH(seqId(i - 1.0)) * u1080();
+	return shapeR(seqId(i - 1.0)) * min(wh.x, wh.y);
+}
+float kfRot(float i)
+{
+	if (i < 0.5 || i > 4.5)
+		return 0.0;
+	return seqMove(i - 1.0).z;
+}
+
+float4 PSFlWindow(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+
+	// segment s goes from keyframe s to s + 1
+	float s = prog < 0.17 ? 0.0 : (prog < 0.34 ? 1.0 : (prog < 0.51 ? 2.0 : (prog < 0.70 ? 3.0 : 4.0)));
+	float t0 = s < 0.5 ? 0.0 : (s < 1.5 ? 0.17 : (s < 2.5 ? 0.34 : (s < 3.5 ? 0.51 : 0.70)));
+	float dur = s < 3.5 ? 0.15 : 0.28;
+	float p = sat1((prog - t0) / dur);
+	float k = snapE(p, s < 3.5 ? 1.25 : 1.0);
+	float vel = (1.0 - outExpo(p)) * sat1(p * 20.0);
+
+	float4 bx = lerp(kfBox(s), kfBox(s + 1.0), k);
+	float4 rd = lerp(kfRad(s), kfRad(s + 1.0), k);
+	float ang = lerp(kfRot(s), kfRot(s + 1.0), k);
+	float2 c = bx.xy;
+	float2 hb = max(bx.zw * 0.5, 5.0);
+
+	float st = 1.0 + vel * 0.16;
+	float2 l = rot2(px - c, -ang);
+	l = float2(l.x / st, l.y * st);
+	// the card flip of the third hop: scene A on the front, B on the back
+	bool showB = s > 2.5;
+	if (s > 1.5 && s < 2.5) {
+		float sxf = max(abs(cos(TR_PI * p)), 0.02);
+		l.x /= sxf;
+		showB = p >= 0.5;
+	}
+	float d = sdRBox4(l, hb, rd);
+	float2 suv = (res * 0.5 + l) / res;
+	float4 pc = showB ? sampB(suv) : sampA(suv);
+
+	float m = win(prog, 0.0, 0.08) * (1.0 - win(prog, 0.92, 1.0));
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 col = lerp(under, float4(col_g.rgb, 1.0), m);
+
+	// hairline echo of the shape it came from
+	if (s > 0.5) {
+		float4 eb = kfBox(s);
+		float2 el = rot2(px - eb.xy, -kfRot(s));
+		float de = sdRBox4(el, eb.zw * 0.5 + 18.0 * u, kfRad(s) + 18.0 * u);
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.35 * bell() * strokeAA(de, 0.75 * u));
+	}
+	col = lerp(col, pc, insideAA(d));
+	// accent dot riding the top-right of the piece
+	float2 ad = c + rot2(float2(hb.x * 0.84, -hb.y * 0.9), ang);
+	col.rgb = lerp(col.rgb, col_a.rgb, m * insideAA(length(px - ad) - 12.0 * u));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlWindow(v_in);
+	}
+}

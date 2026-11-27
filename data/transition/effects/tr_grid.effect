@@ -1,0 +1,70 @@
+// GRID (short_edit_b layouts-music.js grid(), landscape module):
+// a modular grid of cells flips cell by cell (squash to a line, the next scene
+// snaps open), diagonally from the top-left; one cell flashes the accent.
+// The grid's margins and gaps open in, and close again so the end is clean.
+// opt.x = module (0: 6x3, 1: 8x4, 2: 4x2)
+#include "tr_common.effect"
+
+float4 PSGrid(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float cols = opt.x < 0.5 ? 6.0 : (opt.x < 1.5 ? 8.0 : 4.0);
+	float rows = opt.x < 0.5 ? 3.0 : (opt.x < 1.5 ? 4.0 : 2.0);
+
+	// frame in / out: margins and gaps exist only while the grid works
+	float m = min(snapE(win(prog, 0.0, 0.14), 1.2), 1.0 - snapE(win(prog, 0.86, 1.0), 1.0));
+	float gap = 8.0 * u * m;
+	float mx = 60.0 * u * m, top = 110.0 * u * m, bot = 110.0 * u * m;
+	float cw = (res.x - 2.0 * mx - (cols - 1.0) * gap) / cols;
+	float ch = (res.y - top - bot - (rows - 1.0) * gap) / rows;
+
+	float col_ = floor((px.x - mx) / (cw + gap));
+	float row_ = floor((px.y - top) / (ch + gap));
+	float cx0 = mx + col_ * (cw + gap), cy0 = top + row_ * (ch + gap);
+	bool inGrid = col_ >= 0.0 && col_ < cols && row_ >= 0.0 && row_ < rows &&
+		      px.x < cx0 + cw && px.y < cy0 + ch;
+
+	float4 col;
+	if (!inGrid) {
+		// margins / gaps: the ground (A or B underneath at the very ends)
+		float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+		col = lerp(under, float4(col_g.rgb, 1.0), m);
+		return outPx(col, uv);
+	}
+
+	float delay = 0.42 / max(cols + rows - 2.0, 1.0);
+	float pr = sat1((prog - 0.1 - (col_ + row_) * delay) / 0.3);
+	float2 cc = float2(cx0 + cw * 0.5, cy0 + ch * 0.5);
+	float sy, sx;
+	bool showB = pr >= 0.5;
+	if (!showB)
+		sy = 1.0 - inCubic(pr * 2.0);
+	else
+		sy = snapE((pr - 0.5) * 2.0, 1.4);
+	sy = max(sy, 0.0001);
+	sx = 1.0 + (1.0 - sy) * 0.08;
+	float2 q = cc + (px - cc) / float2(sx, sy);
+	bool inside = abs(q.y - cc.y) <= ch * 0.5 && abs(q.x - cc.x) <= cw * 0.5;
+	if (!inside) {
+		col = float4(col_g.rgb, 1.0);
+	} else {
+		col = showB ? sampB(q / res) : sampA(q / res);
+	}
+
+	// one accent cell flashes as it turns
+	float accCell = floor(rnd(1.0, 41.0) * cols * rows);
+	if (abs(row_ * cols + col_ - accCell) < 0.5 && pr > 0.35 && pr < 0.75)
+		col.rgb = col_a.rgb;
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGrid(v_in);
+	}
+}

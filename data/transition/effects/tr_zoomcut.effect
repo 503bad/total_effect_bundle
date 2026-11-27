@@ -1,0 +1,43 @@
+// ZOOM CUTS (short_edit_b layouts-beat.js BIG 'zoom-cut'):
+// punch-ins on the beat - hard cuts to a tighter framing, each with a short
+// settle. Scene A is punched in twice (1.22x, 1.45x), the cut to scene B lands
+// at the same tight framing (a match cut), and B is punched back out to 1x.
+#include "tr_common.effect"
+
+/* framing: zoom, centre x, centre y */
+float3 zcFrame(float i)
+{
+	if (i < 0.5) return float3(1.0, 0.5, 0.5);
+	if (i < 1.5) return float3(1.22, 0.4, 0.36);
+	if (i < 2.5) return float3(1.45, 0.6, 0.42);
+	if (i < 3.5) return float3(1.45, 0.6, 0.42);
+	if (i < 4.5) return float3(1.12, 0.5, 0.58);
+	return float3(1.0, 0.5, 0.5);
+}
+
+float4 PSZoomCut(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+
+	// beats at 0.15 / 0.32 / 0.49 (cut to B) / 0.66 / 0.83
+	float i = prog < 0.15 ? 0.0 : min(floor((prog - 0.15) / 0.17) + 1.0, 5.0);
+	float tb = 0.15 + (i - 1.0) * 0.17;
+	float settle = i < 0.5 ? 1.0 : 1.0 + (1.0 - snapE(sat1((prog - tb) / 0.1), 1.6)) * 0.035;
+	float3 F = zcFrame(i);
+	float z = F.x * settle;
+	// keep the crop inside the picture
+	float hw = 0.5 / z;
+	float2 cen = clamp(F.yz, float2(hw, hw), float2(1.0 - hw, 1.0 - hw));
+	float2 src = cen + (uv - 0.5) / z;
+	float4 col = i >= 2.5 ? sampB(src) : sampA(src);
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSZoomCut(v_in);
+	}
+}

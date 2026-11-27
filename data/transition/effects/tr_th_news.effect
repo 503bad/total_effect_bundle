@@ -1,0 +1,139 @@
+// THEME / NEWSPAPER (short_edit_b layouts-theme-a.js, newspaper theme: extra / press / linotype,
+// landscape, plus the halftone of the print itself): the machinery of printing.
+//   opt.x = 0 extra    : scene B spins in as a front page (two turns, decelerating), printed
+//                        as halftone while it spins, clean once it lands
+//   opt.x = 1 press    : four columns feed up one line-step at a time (stepped, like a press),
+//                        staggered; double rules mark the seam, column rules in the gutters
+//   opt.x = 2 halftone : a 45-degree dot screen sweeps across; the dots grow (ink first, then
+//                        the picture) until they close into scene B
+//   opt.x = 3 linotype : B is set line by line, slug by slug on eighth notes (hard cuts),
+//                        behind an accent block caret; each new slug flashes ink-hot
+#include "tr_common.effect"
+
+float tickQ(float t, float n, float wob)
+{
+	float x = sat1(t) * n;
+	float i = floor(x);
+	if (i >= n)
+		return 1.0;
+	return (i + snapE(sat1((x - i) / 0.45), wob)) / n;
+}
+
+/* halftone of colour c at pixel px: cell size cs (px), returns ink coverage */
+float halftone(float2 px, float cs, float l)
+{
+	float2 q = float2(px.x + px.y, px.y - px.x) * 0.70710678 / cs;
+	float2 f = frac(q) - 0.5;
+	float r = sqrt(sat1(1.0 - l)) * 0.72;
+	return insideAA((length(f) - r) * cs);
+}
+
+float4 PSNews(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float ov = sat1(prog / 0.04) * sat1((1.0 - prog) / 0.1);
+	float3 paper = lightOf(), ink = darkOf();
+	float4 col;
+
+	if (opt.x < 0.5) {
+		// ---- extra: the page spins in
+		float2 c = res * 0.5;
+		float e = snapE(win(prog, 0.02, 0.86), 1.0);
+		float th = (1.0 - e) * 2.0 * 6.2831853;
+		float s = e;
+		float4 a = groundOver(sampA(uv), 0.6 * win(prog, 0.0, 0.2));
+		col = a;
+		if (s > 0.001) {
+			float2 d = px - c;
+			float ct = cos(th), st = sin(th);
+			float2 q = float2(ct * d.x + st * d.y, -st * d.x + ct * d.y) / s + c;
+			float sd = sdBox(q, c, c + 2.0) * s;
+			// drop shadow on A
+			col.rgb *= 1.0 - 0.45 * ov * exp(-max(sd, 0.0) / (24.0 * u)) * (sd > 0.0 ? 1.0 : 0.0);
+			float4 b = sampB(saturate(q / res));
+			float ht = 1.0 - win(prog, 0.55, 0.9);
+			float dots = halftone(q, 7.0 * u / max(s, 0.05), lumv(b.rgb));
+			b.rgb = lerp(b.rgb, lerp(paper, ink, dots), ht);
+			col = lerp(col, b, insideAA(sd));
+			col.rgb = lerp(col.rgb, ink, ov * ht * strokeAA(sd, 0.8 * u));
+		}
+	} else if (opt.x < 1.5) {
+		// ---- press: columns feed up in line steps
+		float N = 4.0;
+		float cw = W / N;
+		float j = min(floor(px.x / cw), N - 1.0);
+		float s = tickQ(win(prog, 0.04 + j * 0.06, 0.75 + j * 0.06), 4.0, 1.6);
+		float y = px.y + s * H;
+		if (y < H)
+			col = sampA(float2(uv.x, y / H));
+		else
+			col = sampB(float2(uv.x, (y - H) / H));
+		// double rule at the seam inside each column
+		float seam = H * (1.0 - s);
+		float dr = max(strokeAA(px.y - seam, 2.0 * u), strokeAA(px.y - seam - 7.0 * u, 0.6 * u));
+		col.rgb = lerp(col.rgb, ink, ov * (s > 0.0 && s < 1.0 ? dr : 0.0));
+		// gutters with column rules drawn down
+		float gx = abs(px.x - floor(px.x / cw + 0.5) * cw);
+		float gut = 1.0 - smoothstep(12.0 * u * ov - 0.75, 12.0 * u * ov + 0.75, gx);
+		col.rgb = lerp(col.rgb, paper, gut * ov);
+		float ruleDown = H * snapE(win(prog, 0.0, 0.25), 1.0);
+		col.rgb = lerp(col.rgb, ink, ov * strokeAA(gx, 0.6 * u) * (px.y < ruleDown ? 1.0 : 0.0) * (gx < cw * 0.5 - 1.0 ? 1.0 : 0.0));
+	} else if (opt.x < 2.5) {
+		// ---- halftone screen sweep
+		float cs = 14.0 * u;
+		float dpos = uv.x * 0.6 + uv.y * 0.4;
+		float p = sat1((prog - dpos * 0.45) / 0.55);
+		float2 q = float2(px.x + px.y, px.y - px.x) * 0.70710678 / cs;
+		float2 f = frac(q) - 0.5;
+		float4 b = sampB(uv);
+		float l = lumv(b.rgb);
+		float r = (0.7072 + 1.5 / cs) * pow(p, 0.7) * lerp(0.35 + 0.9 * (1.0 - l), 1.0, p);
+		float dotC = p >= 1.0 ? 1.0 : (p > 0.0 ? insideAA((length(f) - r) * cs) : 0.0);
+		// misregistered accent plate, a step ahead of the ink
+		float2 f2 = frac(q + float2(0.18, 0.11)) - 0.5;
+		float dotA = p > 0.0 ? insideAA((length(f2) - r * 0.9) * cs) * (1.0 - p) : 0.0;
+		float4 a = groundOver(sampA(uv), 0.0);
+		a.rgb = lerp(a.rgb, paper, 0.7 * sat1(p * 3.0));
+		col = a;
+		col.rgb = lerp(col.rgb, col_a.rgb, dotA * ov);
+		float4 dc = float4(lerp(ink, b.rgb, sat1((p - 0.45) / 0.55)), 1.0);
+		col = lerp(col, dc, dotC);
+	} else {
+		// ---- linotype: six lines, four slugs each, set on eighth notes
+		float R = 6.0;
+		float rh = H / R;
+		float j = min(floor(px.y / rh), R - 1.0);
+		float t0 = 0.04 + j * 0.12;
+		float lt = prog - t0;
+		float slugs = lt >= 0.0 ? min(floor(lt / 0.025) + 1.0, 4.0) : 0.0;
+		float xr = W * slugs / 4.0;
+		float m = floor(px.x / (W / 4.0));
+		float age = lt - m * 0.025;
+		float4 a = groundOver(sampA(uv), 0.4 * win(prog, 0.0, 0.2));
+		float4 b = sampB(uv);
+		b.rgb = lerp(ink, b.rgb, sat1(age / 0.05));
+		col = (px.x < xr) ? b : a;
+		// caret block at the setting front, while this line is being set
+		float act = (lt >= 0.0 && lt < 0.12) ? 1.0 : 0.0;
+		float2 cc = float2(min(xr, W - rh * 0.25) + rh * 0.2, (j + 0.5) * rh);
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * act * insideAA(sdBox(px, cc, float2(rh * 0.2, rh * 0.36))));
+		// thin line rules between set lines and column rules drawn down
+		float lr = abs(px.y - floor(px.y / rh + 0.5) * rh);
+		col.rgb = lerp(col.rgb, ink, 0.5 * ov * strokeAA(lr, 0.6 * u) * (px.x < xr || px.y > (j + 0.5) * rh ? 1.0 : 0.0));
+		float cr = abs(px.x - floor(px.x / (W / 4.0) + 0.5) * (W / 4.0));
+		col.rgb = lerp(col.rgb, ink, 0.5 * ov * strokeAA(cr, 0.6 * u) * (px.y < H * win(prog, 0.0, 0.3) ? 1.0 : 0.0));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSNews(v_in);
+	}
+}

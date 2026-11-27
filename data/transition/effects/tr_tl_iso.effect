@@ -1,0 +1,110 @@
+// TILE ISO (short_edit_b layouts-tile.js isoStack() 積み木):
+// scene A becomes the top of a 2x2x2 stack of video cubes: the frame tilts
+// back into the isometric top face while the block rises out of it, its
+// side faces printed with scene B. Three cubes slide out along an axis and
+// back, one per beat; then the camera swings round to face the front-left
+// side and that face (scene B) fills the frame.
+// The projection is an affine blend: top view -> isometric -> front view, so
+// every face stays a parallelogram; 8 cubes x 3 faces are tested per pixel
+// with painter's ordering by x + y + z.
+#include "tr_common.effect"
+
+/* (s, t, edge distance px) of p on the parallelogram p0 + s e1 + t e2;
+   z < -0.5 when p is outside or the face is degenerate */
+float3 faceST(float2 p, float2 p0, float2 e1, float2 e2)
+{
+	float2 w = p - p0;
+	float det = e1.x * e2.y - e1.y * e2.x;
+	if (abs(det) < 0.5)
+		return float3(0.0, 0.0, -1.0);
+	float s = (w.x * e2.y - w.y * e2.x) / det;
+	float t = (e1.x * w.y - e1.y * w.x) / det;
+	if (s < 0.0 || s > 1.0 || t < 0.0 || t > 1.0)
+		return float3(0.0, 0.0, -1.0);
+	float ad = abs(det);
+	float dpx = min(min(s, 1.0 - s) * ad / max(length(e2), 0.001), min(t, 1.0 - t) * ad / max(length(e1), 0.001));
+	return float3(s, t, dpx);
+}
+
+float4 PSTlIso(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float k1 = min(snapE(win(prog, 0.02, 0.30), 1.1), 1.0);
+	float k3 = min(snapE(win(prog, 0.70, 0.98), 1.0), 1.0);
+
+	// affine projection P(q) = P0 + q.x ex + q.y ey + q.z ez, blended
+	// top view -> isometric (k1) -> front view (k3)
+	float U = 262.0 * u;
+	float2 P0 = lerp(lerp(res * 0.5, float2(res.x * 0.5, res.y * 0.5 + U), k1), float2(res.x * 0.5, res.y), k3);
+	float2 ex = lerp(lerp(float2(res.x * 0.5, 0.0), float2(0.866025, 0.5) * U, k1), float2(res.x * 0.5, 0.0), k3);
+	float2 ey = lerp(lerp(float2(0.0, res.y * 0.5), float2(-0.866025, 0.5) * U, k1), float2(0.0, 0.0), k3);
+	float2 ez = lerp(lerp(float2(0.0, 0.0), float2(0.0, -U), k1), float2(0.0, -res.y * 0.5), k3);
+
+	// three cubes slide out and back, one per beat
+	float o0 = sin(TR_PI * sat1((prog - 0.33) / 0.12)) * 0.85;
+	float o1 = sin(TR_PI * sat1((prog - 0.45) / 0.12)) * 0.85;
+	float o2 = sin(TR_PI * sat1((prog - 0.57) / 0.12)) * 0.85;
+
+	float bestKey = -1e9, bestType = -1.0, bestE = 0.0;
+	float2 bestUV = uv;
+	for (int c = 0; c < 8; c++) {
+		float fc = (float)c;
+		float3 hq = float3(fmod(fc, 2.0) - 1.0, fmod(floor(fc / 2.0), 2.0) - 1.0, floor(fc / 4.0));
+		float3 q = hq;
+		if (c == 7) q.z += o0; // top front cube lifts
+		if (c == 2) q.y += o1; // lower front-left cube slides out of the left face
+		if (c == 1) q.x += o2; // lower front-right cube slides out of the right face
+		float key = q.x + q.y + q.z;
+		if (key + 0.35 < bestKey)
+			continue;
+		float2 B = P0 + q.x * ex + q.y * ey + q.z * ez;
+		// left face (y + 1): scene B
+		float3 f = faceST(px, B + ey + ez, ex, -ez);
+		if (f.z > -0.5 && key + 0.1 > bestKey) {
+			bestKey = key + 0.1;
+			bestType = 1.0;
+			bestE = f.z;
+			bestUV = float2((hq.x + f.x + 1.0) * 0.5, (1.0 - hq.z + f.y) * 0.5);
+		}
+		// right face (x + 1): scene B in shade
+		f = faceST(px, B + ex + ey + ez, -ey, -ez);
+		if (f.z > -0.5 && key + 0.2 > bestKey) {
+			bestKey = key + 0.2;
+			bestType = 2.0;
+			bestE = f.z;
+			bestUV = float2((f.x - hq.y) * 0.5, (1.0 - hq.z + f.y) * 0.5);
+		}
+		// top face (z + 1): scene A
+		f = faceST(px, B + ez, ex, ey);
+		if (f.z > -0.5 && key + 0.3 > bestKey) {
+			bestKey = key + 0.3;
+			bestType = 0.0;
+			bestE = f.z;
+			bestUV = float2((hq.x + f.x + 1.0) * 0.5, (hq.y + f.y + 1.0) * 0.5);
+		}
+	}
+
+	float m = win(prog, 0.0, 0.1) * (1.0 - win(prog, 0.9, 1.0));
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 col = lerp(under, float4(col_g.rgb, 1.0), m);
+	if (bestType > -0.5) {
+		float4 fc4 = bestType < 0.5 ? sampA(bestUV) : sampB(bestUV);
+		if (bestType > 1.5)
+			fc4.rgb *= lerp(1.0, 0.72, sat1(k1 * 4.0) * (1.0 - k3));
+		// cube edges as ink hairlines while it runs
+		fc4.rgb = lerp(fc4.rgb, col_i.rgb, 0.5 * bell() * (1.0 - smoothstep(0.5 * u, 1.5 * u, bestE)));
+		col = fc4;
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlIso(v_in);
+	}
+}

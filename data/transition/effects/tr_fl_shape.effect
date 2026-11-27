@@ -1,0 +1,139 @@
+// FLAT SHAPE (short_edit_b layouts-flat.js FAM.morph 文字が図形に, landscape):
+// the frame is cut into a row of cells (two rows for many cells). Each cell
+// closes into a primitive window onto scene A (ground around it); one by one
+// the primitive morphs into a different primitive that grows out of it and
+// carries scene B (the union keeps the area); then the primitives open back
+// into full cells and the grid closes up into scene B.
+// opt.x = shape pair (0 mixed, 1 circle->square, 2 pill->arch, 3 triangle->circle)
+// opt.y = number of cells
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float sdRBox(float2 p, float2 b, float r)
+{
+	float2 q = abs(p) - b + r;
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float sdTri3(float2 p, float2 p0, float2 p1, float2 p2)
+{
+	float2 e0 = p1 - p0, e1 = p2 - p1, e2 = p0 - p2;
+	float2 v0 = p - p0, v1 = p - p1, v2 = p - p2;
+	float2 pq0 = v0 - e0 * sat1(dot(v0, e0) / dot(e0, e0));
+	float2 pq1 = v1 - e1 * sat1(dot(v1, e1) / dot(e1, e1));
+	float2 pq2 = v2 - e2 * sat1(dot(v2, e2) / dot(e2, e2));
+	float sg = sign(e0.x * e2.y - e0.y * e2.x);
+	float2 d = min(min(float2(dot(pq0, pq0), sg * (v0.x * e0.y - v0.y * e0.x)),
+			   float2(dot(pq1, pq1), sg * (v1.x * e1.y - v1.y * e1.x))),
+		       float2(dot(pq2, pq2), sg * (v2.x * e2.y - v2.y * e2.x)));
+	return -sqrt(d.x) * sign(d.y);
+}
+
+/* the six primitives of layouts-flat.js prim(): circle pill square arch tri soft */
+float sdPrim(float kind, float2 p, float r)
+{
+	if (kind < 0.5)
+		return length(p) - r;
+	if (kind < 1.5)
+		return sdRBox(p, float2(0.625 * r, r), 0.62 * r);
+	if (kind < 2.5)
+		return sdBox(p, float2(0.0, 0.0), float2(0.9 * r, 0.9 * r));
+	if (kind < 3.5)
+		return sdRBox(p, float2(0.85 * r, r), p.y < 0.0 ? 0.85 * r : 0.0);
+	if (kind < 4.5)
+		return sdTri3(p, float2(0.0, -1.05 * r), float2(1.05 * r, 0.85 * r), float2(-1.05 * r, 0.85 * r));
+	return sdRBox(p, float2(0.9 * r, 0.9 * r), 0.35 * r);
+}
+
+float4 PSFlShape(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float n = clamp(opt.y, 2.0, 9.0);
+	float rows = n > 5.5 ? 2.0 : 1.0;
+	float cols = ceil(n / rows);
+
+	// margins and gaps exist only while the cells work
+	float m = win(prog, 0.0, 0.1) * (1.0 - win(prog, 0.9, 1.0));
+	float mx = 30.0 * u * m, top = 40.0 * u * m, bot = 100.0 * u * m;
+	float cw = (res.x - 2.0 * mx) / cols, ch = (res.y - top - bot) / rows;
+	float cI = clamp(floor((px.x - mx) / cw), 0.0, cols - 1.0);
+	float rI = clamp(floor((px.y - top) / ch), 0.0, rows - 1.0);
+	float i = rI * cols + cI;
+	float2 cc = float2(mx + cw * (cI + 0.5), top + ch * (rI + 0.5));
+
+	float4 cA = sampA(uv);
+	float4 cB = sampB(uv);
+	float4 under = prog < 0.5 ? cA : cB;
+	float4 bg = lerp(under, float4(col_g.rgb, 1.0), m);
+	if (i > n - 0.5)
+		return outPx(bg, uv); // the empty cell of an odd two-row layout
+
+	float gap = 10.0 * u * m;
+	float2 l = px - cc;
+	float dCell = sdBox(l, float2(0.0, 0.0), float2(cw, ch) * 0.5 - gap * 0.5);
+	float r = min(cw * 0.46, ch * 0.42);
+
+	// the pair of primitives of this cell
+	float v = opt.x;
+	float pa, pb;
+	if (v < 0.5) {
+		pa = floor(rnd(i, 11.0) * 5.99);
+		pb = fmod(pa + 1.0 + floor(rnd(i, 12.0) * 4.99), 6.0);
+	} else if (v < 1.5) {
+		pa = 0.0;
+		pb = 2.0;
+	} else if (v < 2.5) {
+		pa = 1.0;
+		pb = 3.0;
+	} else {
+		pa = 4.0;
+		pb = 0.0;
+	}
+
+	// cell -> primitive A, primitive A -> primitive B (morph), primitive B -> cell
+	float fi = n > 1.5 ? i / (n - 1.0) : 0.0;
+	float kIn = snapE(win(prog, 0.02 + fi * 0.04, 0.26 + fi * 0.04), 1.2);
+	float ms = 0.32 + fi * 0.12, me = ms + 0.18;
+	float mLin = win(prog, ms, me);
+	float kM = snapE(mLin, 1.25);
+	float kOut = snapE(win(prog, 0.70 + fi * 0.04, 0.94 + fi * 0.04), 1.0);
+
+	float4 col;
+	if (prog < ms) {
+		float d = lerp(dCell, sdPrim(pa, l, r), kIn);
+		col = lerp(bg, cA, insideAA(max(d, dCell)));
+	} else if (prog < me) {
+		// outgoing shrinks and turns, incoming grows out of it (drawn on top)
+		float so = max(1.0 - mLin, 0.001);
+		float dA = sdPrim(pa, rot2(l, -mLin * 0.8) / so, r) * so;
+		float si = max(kM, 0.001);
+		float dB = sdPrim(pb, rot2(l, (1.0 - kM) * 0.8) / si, r) * si;
+		col = lerp(bg, cA, insideAA(max(dA, dCell)));
+		col = lerp(col, cB, insideAA(max(dB, dCell)));
+	} else {
+		float d = lerp(sdPrim(pb, l, r), dCell, kOut);
+		col = lerp(bg, cB, insideAA(max(d, dCell)));
+	}
+
+	// the accent square marks the cell that is morphing
+	float2 aq = cc - float2(cw, ch) * 0.5 + 8.0 * u + 11.0 * u;
+	float aa = sin(TR_PI * mLin) * m;
+	col.rgb = lerp(col.rgb, col_a.rgb, aa * insideAA(sdBox(px, aq, float2(11.0, 11.0) * u)));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlShape(v_in);
+	}
+}

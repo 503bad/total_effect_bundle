@@ -1,0 +1,83 @@
+// BANDS (short_edit_b layouts-music.js bands(), BAND_H):
+// horizontal bands shift the next scene in one after another like a slot,
+// alternating sides, while the band heights re-proportion.
+// opt.y = number of bands (3..5)
+#include "tr_common.effect"
+
+/* band heights (fractions of the frame): row r = 0 (start) / 1 (end) */
+float bandH(float n, float j, float r)
+{
+	if (n < 3.5) {
+		if (r < 0.5) return j < 0.5 ? 0.46 : (j < 1.5 ? 0.22 : 0.32);
+		return j < 0.5 ? 0.24 : (j < 1.5 ? 0.50 : 0.26);
+	}
+	if (n < 4.5) {
+		if (r < 0.5) return j < 0.5 ? 0.34 : (j < 1.5 ? 0.16 : (j < 2.5 ? 0.32 : 0.18));
+		return j < 0.5 ? 0.18 : (j < 1.5 ? 0.40 : (j < 2.5 ? 0.16 : 0.26));
+	}
+	if (r < 0.5) return j < 0.5 ? 0.24 : (j < 1.5 ? 0.12 : (j < 2.5 ? 0.30 : (j < 3.5 ? 0.14 : 0.20)));
+	return j < 0.5 ? 0.14 : (j < 1.5 ? 0.28 : (j < 2.5 ? 0.12 : (j < 3.5 ? 0.30 : 0.16)));
+}
+
+float4 PSBands(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float n = clamp(opt.y, 3.0, 5.0);
+	float kh = snapE(win(prog, 0.05, 0.6), 1.15);
+
+	// find the band under this pixel
+	float y0 = 0.0, h = 0.0, j = 0.0;
+	for (int b = 0; b < 5; b++) {
+		float fb = (float)b;
+		if (fb > n - 0.5)
+			break;
+		float hh = lerp(bandH(n, fb, 0.0), bandH(n, fb, 1.0), kh) * res.y;
+		if (fb > n - 1.5)
+			hh = res.y - y0; // last band takes the rest (no rounding gaps)
+		if (px.y < y0 + hh || fb > n - 1.5) {
+			h = hh;
+			j = fb;
+			break;
+		}
+		y0 += hh;
+	}
+
+	float d = j * (0.45 / n);
+	float pr = sat1((prog - d) / 0.55);
+	float k = snapE(pr, 1.2);
+	float dir = fmod(j, 2.0) > 0.5 ? 1.0 : -1.0;
+	float vel = 1.0 - outExpo(pr);
+	float dxA = dir * res.x * k;           // old cell leaves
+	float dxB = -dir * res.x * (1.0 - k);  // new cell arrives
+
+	float xB = px.x - dxB, xA = px.x - dxA;
+	float4 col;
+	if (xB >= 0.0 && xB < res.x) {
+		col = sampB(float2(xB, px.y) / res);
+		if (vel > 0.04) {
+			for (int q = 1; q < 3; q++) {
+				float g = px.x - (dxB + (float)q * dir * vel * 90.0 * u);
+				if (g >= 0.0 && g < res.x)
+					col = lerp(col, sampB(float2(g, px.y) / res), 0.35);
+			}
+		}
+	} else {
+		col = sampA(float2(xA, px.y) / res);
+	}
+
+	// hairline under each band
+	float bottom = abs(px.y - (y0 + h));
+	col.rgb = lerp(col.rgb, col_i.rgb, 0.3 * bell() * (1.0 - smoothstep(0.75 * u, 1.75 * u, bottom)));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBands(v_in);
+	}
+}

@@ -1,0 +1,147 @@
+// TILE COMPOSER (short_edit_b layouts-tile.js composer() 構成A / 構成B):
+// the ground creeps in around four Bauhaus pieces cut from scene A - a big
+// circle, a square, a quarter disc and a triangle, each carrying its own part
+// of the picture. They rearrange into a new composition on every beat
+// (staggered snap); on the second move each piece turns over to scene B; then
+// the big piece swings home and opens to the full frame while the others drop
+// away.
+// opt.x = 0 composition A (circle + square), 1 composition B (square + bar)
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+/* layouts-tile.js COMP: element k of set s -> (x, y, size, quarter turns) */
+float4 comp(float s, float k)
+{
+	if (s < 0.5) {
+		if (k < 0.5) return float4(0.52, 0.34, 740.0, 0.0);
+		if (k < 1.5) return float4(0.24, 0.72, 460.0, 0.0);
+		if (k < 2.5) return float4(0.80, 0.12, 420.0, 0.0);
+		return float4(0.80, 0.78, 420.0, 0.0);
+	}
+	if (s < 1.5) {
+		if (k < 0.5) return float4(0.40, 0.45, 760.0, 0.5);
+		if (k < 1.5) return float4(0.78, 0.20, 440.0, 0.25);
+		if (k < 2.5) return float4(0.18, 0.14, 420.0, 1.0);
+		return float4(0.76, 0.80, 400.0, 2.0);
+	}
+	if (s < 2.5) {
+		if (k < 0.5) return float4(0.60, 0.40, 720.0, 1.0);
+		if (k < 1.5) return float4(0.22, 0.46, 460.0, 0.5);
+		if (k < 2.5) return float4(0.30, 0.86, 440.0, 2.0);
+		return float4(0.82, 0.10, 380.0, 3.0);
+	}
+	if (k < 0.5) return float4(0.50, 0.52, 780.0, 1.5);
+	if (k < 1.5) return float4(0.50, 0.12, 440.0, 0.0);
+	if (k < 2.5) return float4(0.16, 0.80, 420.0, 3.0);
+	return float4(0.84, 0.82, 420.0, 1.0);
+}
+
+/* the beat's composition: variant B plays the sets in another order */
+float4 compAt(float b, float k)
+{
+	float s = b;
+	if (opt.x > 0.5)
+		s = b < 0.5 ? 2.0 : (b < 1.5 ? 0.0 : (b < 2.5 ? 3.0 : 1.0));
+	return comp(s, k);
+}
+
+float2 homeOf(float k)
+{
+	if (k < 0.5) return float2(0.5, 0.42);
+	if (k < 1.5) return float2(0.3, 0.3);
+	if (k < 2.5) return float2(0.7, 0.6);
+	return float2(0.4, 0.7);
+}
+
+float sdPiece(float k, float2 l, float sz)
+{
+	bool alt = opt.x > 0.5;
+	if (k < 0.5)
+		return alt ? sdBox(l, float2(0.0, 0.0), float2(0.42, 0.42) * sz) : length(l) - sz * 0.5;
+	if (k < 1.5)
+		return sdBox(l, float2(0.0, 0.0), alt ? float2(0.5, 0.3) * sz : float2(0.5, 0.5) * sz);
+	if (k < 2.5) {
+		float2 cq = float2(-0.5, 0.5) * sz;
+		return max(length(l - cq) - sz, max(cq.x - l.x, l.y - cq.y));
+	}
+	return max(max(-(l.x + sz * 0.5), l.y - sz * 0.5), (l.x - l.y) * 0.707107);
+}
+
+float4 PSTlComposer(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float szK = u * 0.95;
+	float kF = snapE(win(prog, 0.70, 0.98), 1.0);
+
+	float best = 1e9, bestK = -1.0;
+	float2 bestS = px;
+	bool bestB = false;
+	for (int jj = 0; jj < 4; jj++) {
+		// draw order: quarter disc, triangle, square, big piece (on top)
+		float k = jj == 0 ? 2.0 : (jj == 1 ? 3.0 : (jj == 2 ? 1.0 : 0.0));
+		float dl = k * 0.015;
+		float2 home = homeOf(k) * res;
+		float4 e0 = compAt(0.0, k);
+		float4 pos = float4(home, e0.z * szK, 0.0);
+		float h1 = snapE(win(prog, 0.14 + dl, 0.30 + dl), 1.25);
+		float lin2 = win(prog, 0.32 + dl, 0.48 + dl);
+		float h2 = snapE(lin2, 1.25);
+		float h3 = snapE(win(prog, 0.50 + dl, 0.66 + dl), 1.25);
+		float4 e1 = compAt(1.0, k), e2 = compAt(2.0, k);
+		pos = lerp(pos, float4(e0.xy * res, e0.z * szK, e0.w), h1);
+		pos = lerp(pos, float4(e1.xy * res, e1.z * szK, e1.w), h2);
+		pos = lerp(pos, float4(e2.xy * res, e2.z * szK, e2.w), h3);
+		// the finish: the big piece swings home and opens, the others drop away
+		if (k < 0.5) {
+			float cover = length(max(home, res - home)) + 4.0;
+			if (opt.x > 0.5)
+				cover = max(max(home.x, res.x - home.x), max(home.y, res.y - home.y)) / 0.42 * 1.0 + 4.0;
+			else
+				cover = cover * 2.0;
+			pos = lerp(pos, float4(home, cover, 0.0), kF);
+		} else {
+			pos.z *= 1.0 - kF;
+		}
+		if (pos.z < 0.5)
+			continue;
+		float sx = max(abs(cos(TR_PI * lin2)), 0.02);
+		float2 l = rot2(px - pos.xy, -pos.w * TR_PI * 0.5);
+		l.x /= sx;
+		float d = sdPiece(k, l, pos.z) * sx;
+		// later pieces lie on top; their antialiased fringe does not hide a piece below
+		if (d < 0.0 || (best > 0.0 && d < best)) {
+			best = d;
+			bestK = k;
+			bestS = home + l;
+			bestB = lin2 >= 0.5;
+		}
+	}
+
+	float m = win(prog, 0.0, 0.12) * (1.0 - win(prog, 0.92, 1.0));
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 col = lerp(under, float4(col_g.rgb, 1.0), m);
+	if (bestK > -0.5) {
+		float4 pc = bestB ? sampB(bestS / res) : sampA(bestS / res);
+		col = lerp(col, pc, insideAA(best));
+	}
+	// an accent dot answers the beat
+	float2 adp = float2(res.x - 70.0 * u, res.y * (0.2 + 0.2 * floor(sat1(prog / 0.7) * 3.0)));
+	col.rgb = lerp(col.rgb, col_a.rgb, m * (1.0 - kF) * insideAA(length(px - adp) - 14.0 * u));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlComposer(v_in);
+	}
+}

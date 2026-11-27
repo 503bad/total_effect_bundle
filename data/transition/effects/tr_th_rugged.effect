@@ -1,0 +1,138 @@
+// THEME / RUGGED (short_edit_b layouts-theme-a.js, rugged theme: spray / hazard / stamp,
+// landscape): raw, heavy, industrial; the reveal is done by a tool, not a fade.
+//   opt.x = 0 spray  : scene B is sprayed on in three nozzle passes (zig-zag); the paint is a
+//                      field of dots whose coverage grows, with stencil bridges left bare and a
+//                      faint accent overspray around the nozzle; a final coat closes it
+//   opt.x = 1 hazard : a band of hazard stripes is carried across one stripe-step at a time
+//                      (stepped conveyor); the scene behind it has switched to B
+//   opt.x = 2 stamp  : stamps of B land on every beat with a shake and a rough accent border,
+//                      they pile up, and the last stamp covers the frame
+#include "tr_common.effect"
+
+float tickQ(float t, float n, float wob)
+{
+	float x = sat1(t) * n;
+	float i = floor(x);
+	if (i >= n)
+		return 1.0;
+	return (i + snapE(sat1((x - i) / 0.4), wob)) / n;
+}
+
+float2 rgShake(float t0, float amp, float salt)
+{
+	float lt = prog - t0;
+	if (lt < 0.0 || lt > 0.035)
+		return float2(0.0, 0.0);
+	float fr = floor(lt * 600.0);
+	return (float2(rnd(fr, salt), rnd(fr, salt + 1.0)) - 0.5) * amp * (1.0 - lt / 0.035);
+}
+
+/* stamp j: xy centre, zw half size; angle and time from stampAT */
+float4 stampR(float j)
+{
+	float W = res.x, H = res.y;
+	if (j > 3.5)
+		return float4(W * 0.5, H * 0.5, W * 0.5 + 6.0, H * 0.5 + 6.0);
+	float2 base = j < 0.5 ? float2(0.30, 0.36) : (j < 1.5 ? float2(0.70, 0.62) : (j < 2.5 ? float2(0.36, 0.70) : float2(0.66, 0.30)));
+	return float4(W * (base.x + 0.08 * (rnd(j, 41.0) - 0.5)), H * (base.y + 0.08 * (rnd(j, 42.0) - 0.5)),
+		W * (0.15 + 0.08 * rnd(j, 43.0)), H * (0.17 + 0.1 * rnd(j, 44.0)));
+}
+float stampT(float j) { return j > 3.5 ? 0.68 : 0.05 + j * 0.15; }
+
+float4 PSRugged(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float ov = sat1(prog / 0.04) * sat1((1.0 - prog) / 0.1);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		// ---- spray
+		float dens = 0.0;
+		float mist = 0.0;
+		for (int i = 0; i < 3; i++) {
+			float fi = (float)i;
+			float t0 = 0.04 + fi * 0.21;
+			float pp = win(prog, t0, t0 + 0.24);
+			float dir = fmod(fi, 2.0) < 0.5 ? 1.0 : -1.0;
+			float nx = lerp(-0.1 * W, 1.1 * W, dir > 0.0 ? pp : 1.0 - pp);
+			float ny = H * (0.18 + 0.32 * fi) + sin(pp * 9.0 + fi) * 30.0 * u;
+			float behind = sat1((dir > 0.0 ? nx - px.x : px.x - nx) / (80.0 * u));
+			float dy = px.y - ny;
+			dens += behind * 1.1 * exp(-dy * dy / (2.0 * (0.17 * H) * (0.17 * H)));
+			float2 dm = (px - float2(nx, ny)) / float2(160.0 * u, 120.0 * u);
+			mist = max(mist, (pp > 0.0 && pp < 1.0) ? exp(-dot(dm, dm)) : 0.0);
+		}
+		// stencil bridges stay bare until the final coat
+		float br = abs(frac(px.x / (W / 5.0)) - 0.5) * (W / 5.0);
+		float coat = win(prog, 0.72, 1.0);
+		dens *= 1.0 - 0.85 * (1.0 - smoothstep(6.0 * u, 9.0 * u, br)) * (1.0 - coat);
+		dens += coat * 1.05;
+		float2 ce = floor(px / (3.0 * u));
+		float2 cb = floor(px / (9.0 * u));
+		float thr = 0.65 * hash12(ce + opt2.y * 17.0) + 0.35 * hash12(cb * 1.7 + 5.0);
+		float on = thr < dens ? 1.0 : 0.0;
+		col = groundOver(sampA(uv), 0.3 * ov);
+		col = lerp(col, sampB(uv), on);
+		col.rgb = lerp(col.rgb, col_a.rgb, 0.22 * ov * mist * (1.0 - on * 0.6));
+	} else if (opt.x < 1.5) {
+		// ---- hazard conveyor
+		float bw = 0.3 * W;
+		float s = tickQ(win(prog, 0.04, 0.92), 6.0, 2.4);
+		float x0 = lerp(-bw - 2.0, W + 2.0, s);
+		float4 a = sampA(uv);
+		float4 b = sampB(uv);
+		col = lerp(b, a, 1.0 - insideAA(px.x - x0));
+		float inBand = (px.x >= x0 && px.x < x0 + bw) ? 1.0 : 0.0;
+		float per = 90.0 * u;
+		float sc = (px.x - x0) + px.y;
+		float stripe = frac(sc / (2.0 * per)) < 0.5 ? 1.0 : 0.0;
+		float3 hz = lerp(darkOf(), col_a.rgb, stripe);
+		col.rgb = lerp(col.rgb, hz, inBand);
+		// heavy edges of the band
+		float ed = min(abs(px.x - x0), abs(px.x - x0 - bw));
+		col.rgb = lerp(col.rgb, col_g.rgb, inBand * (1.0 - smoothstep(5.0 * u, 7.0 * u, ed)));
+		// shadow on B left of the band
+		col.rgb *= 1.0 - 0.4 * ov * (px.x < x0 ? exp(-(x0 - px.x) / (30.0 * u)) : 0.0);
+	} else {
+		// ---- stamps
+		float2 sh = float2(0.0, 0.0);
+		for (int i = 0; i < 5; i++)
+			sh += rgShake(stampT((float)i) + 0.02, (i == 4 ? 20.0 : 12.0) * u, 50.0 + (float)i * 2.0);
+		float2 p = px + sh;
+		col = groundOver(sampA(saturate(p / res)), 0.5 * win(prog, 0.0, 0.2));
+		for (int j = 0; j < 5; j++) {
+			float fj = (float)j;
+			float t = stampT(fj);
+			if (prog >= t) {
+				float k = snapE(sat1((prog - t) / 0.08), 1.6);
+				float4 R = stampR(fj);
+				float ang = (j == 4) ? 0.06 * (1.0 - k) : (rnd(fj, 45.0) - 0.5) * 0.3;
+				float sc = lerp(1.35, 1.0, k);
+				float2 q = p - R.xy;
+				float ca = cos(ang), sa = sin(ang);
+				q = float2(ca * q.x + sa * q.y, -sa * q.x + ca * q.y) / sc;
+				float d = sdBox(q, float2(0.0, 0.0), R.zw) * sc;
+				float ins = insideAA(d);
+				col = lerp(col, sampB(saturate(p / res)), ins * sat1(k * 4.0));
+				// rough rubber border (dropouts), the final one fades out with the move
+				float rough = hash12(floor(px / (2.0 * u)) + fj * 13.0) > 0.28 ? 1.0 : 0.0;
+				float bd = (d < 0.0 && d > -12.0 * u) ? rough : 0.0;
+				float bf = j == 4 ? 1.0 - win(prog, 0.8, 0.95) : 1.0;
+				col.rgb = lerp(col.rgb, col_a.rgb, ov * bf * bd * sat1(k * 4.0));
+			}
+		}
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSRugged(v_in);
+	}
+}

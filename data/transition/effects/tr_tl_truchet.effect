@@ -1,0 +1,90 @@
+// TILE TRUCHET (short_edit_b layouts-tile.js truchetTiles / truchetArcs):
+// tiles: the frame is a grid of square picture tiles; in a diagonal-random
+// wave every tile turns a quarter (the fragment turns with it, shrinking to
+// fit its cell) and lands as the same cell of scene B.
+// arcs: the picture closes into a Truchet maze of thick quarter rings
+// (windows onto the fixed picture); every cell turns a quarter, which rewires
+// the maze and switches it to scene B, then the rings swell back to the frame.
+// opt.x = 0 tiles, 1 arcs; opt.y = columns
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float4 PSTlTruchet(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool arcs = opt.x > 0.5;
+	float cols = clamp(opt.y, 3.0, 16.0);
+	float cs = res.x / cols;
+	float rows = ceil(res.y / cs);
+	float y0 = (res.y - rows * cs) * 0.5;
+	float cI = clamp(floor(px.x / cs), 0.0, cols - 1.0);
+	float rI = clamp(floor((px.y - y0) / cs), 0.0, rows - 1.0);
+	float i = rI * cols + cI;
+	float2 hc = float2((cI + 0.5) * cs, y0 + (rI + 0.5) * cs);
+	float2 l = px - hc;
+
+	float m = win(prog, 0.0, 0.06) * (1.0 - win(prog, 0.94, 1.0));
+	float gap = 12.0 * u * m;
+	float wave = (cI + rI) / max(cols + rows - 2.0, 1.0);
+	float dirr = rnd(i, 32.0) < 0.5 ? 1.0 : -1.0;
+	float4 ground = float4(col_g.rgb, 1.0);
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 bg = lerp(under, ground, m);
+	float4 col = bg;
+
+	if (!arcs) {
+		float ti = 0.06 + 0.42 * (0.55 * wave + 0.45 * rnd(i, 31.0));
+		float lin = win(prog, ti, ti + 0.34);
+		float k = snapE(lin, 1.3);
+		float th = dirr * k * TR_PI * 0.5;
+		float thF = dirr * TR_PI * 0.5;
+		// shrink so the turned square stays inside its cell
+		float sc = (1.0 - gap / cs) / (abs(cos(th)) + abs(sin(th)));
+		float2 lr = rot2(l, -th) / sc;
+		float d = sdBox(lr, float2(0.0, 0.0), float2(cs, cs) * 0.5) * sc;
+		bool isB = k >= 0.5;
+		// B is printed pre-turned so it lands upright
+		float2 src = isB ? hc + rot2(lr, thF) : hc + lr;
+		float2 suv = src / res;
+		float4 tc = isB ? sampB(suv) : sampA(suv);
+		if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0)
+			tc = ground;
+		col = lerp(bg, tc, insideAA(d));
+		// a few turning tiles flash the accent in their corner
+		if (rnd(i, 34.0) < 0.12) {
+			float a = sin(TR_PI * lin);
+			col.rgb = lerp(col.rgb, col_a.rgb, a * insideAA(sdBox(px, hc - cs * 0.5 + 9.0 * u, float2(9.0, 9.0) * u)));
+		}
+	} else {
+		float ti = 0.26 + 0.36 * (0.55 * wave + 0.45 * rnd(i, 31.0));
+		float lin = win(prog, ti, ti + 0.22);
+		float k = snapE(lin, 1.3);
+		float orient = rnd(i, 33.0) < 0.5 ? 0.0 : 1.0;
+		float th = (orient + dirr * k) * TR_PI * 0.5;
+		float2 lr = rot2(l, -th);
+		float wh = lerp(0.52 * cs, 0.23 * cs, snapE(win(prog, 0.02, 0.24), 1.1));
+		wh = lerp(wh, 0.52 * cs, snapE(win(prog, 0.76, 0.98), 1.0));
+		float2 c1 = float2(-0.5, -0.5) * cs, c2 = float2(0.5, 0.5) * cs;
+		float d = min(abs(length(lr - c1) - cs * 0.5), abs(length(lr - c2) - cs * 0.5)) - wh;
+		d = max(d, sdBox(l, float2(0.0, 0.0), float2(cs, cs) * 0.5 - gap * 0.5));
+		float4 tc = k >= 0.5 ? sampB(uv) : sampA(uv);
+		col = lerp(bg, tc, insideAA(d));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlTruchet(v_in);
+	}
+}

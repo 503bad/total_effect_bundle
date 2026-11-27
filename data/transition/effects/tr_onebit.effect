@@ -1,0 +1,70 @@
+// 1-BIT COUNTER (short_edit_b layouts-beat.js BIG 'onebit'):
+// the picture dissolves into a 1-bit print (ordered dither in ground / ink),
+// rolls over like the beat counter - scene A leaves upward, scene B rolls in
+// from below with a snap - and dissolves back to full colour. Four beat pips
+// count the transition in the corner.
+// opt.x = roll (0 whole frame, 1 four slots rolling one after another)
+#include "tr_common.effect"
+
+float obM2(float a, float b) { return fmod(2.0 * a + 3.0 * b, 4.0); }
+
+/* 4x4 Bayer threshold in (0, 1) for an integer cell */
+float obBayer(float2 q)
+{
+	float2 a = fmod(q, 2.0);
+	float2 b = fmod(floor(q * 0.5), 2.0);
+	return (4.0 * obM2(a.x, a.y) + obM2(b.x, b.y) + 0.5) / 16.0;
+}
+
+float4 PSOneBit(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+
+	// the roll (whole frame or four slots)
+	float slot = opt.x > 0.5 ? min(floor(uv.x * 4.0), 3.0) : 0.0;
+	float r0 = 0.42 + slot * 0.05;
+	float k = snapE(win(prog, r0, r0 + 0.16), 1.3);
+	float y = px.y + k * res.y;
+	float4 col;
+	bool isB = y >= res.y;
+	if (!isB)
+		col = sampA(float2(px.x, y) / res);
+	else
+		col = sampB(float2(px.x, y - res.y) / res);
+
+	// 1-bit dissolve in and out
+	float bitAmt = min(win(prog, 0.0, 0.3), 1.0 - win(prog, 0.72, 1.0));
+	float cs = max(floor(2.0 * u + 0.5), 1.0);
+	float2 cell = floor(px / cs);
+	float th1 = obBayer(cell);
+	float th2 = obBayer(cell + float2(2.0, 1.0));
+	if (th2 < bitAmt) {
+		float l = sat1(sqrt(max(lumv(col.rgb), 0.0)) * 1.1 - 0.05);
+		col.rgb = l > th1 ? lightOf() : darkOf();
+		col.a = 1.0;
+	}
+
+	// beat pips: one per quarter of the transition
+	float g = sat1(bell() * 4.0);
+	float beat = floor(sat1(prog) * 4.0);
+	for (int p = 0; p < 4; p++) {
+		float fp = (float)p;
+		float2 pc = float2(res.x - 60.0 * u - (3.0 - fp) * 26.0 * u, 60.0 * u);
+		float pd = sdBox(px, pc, float2(7.0, 7.0) * u);
+		float3 pcol = fp <= beat ? col_a.rgb : col_i.rgb;
+		float pa = fp <= beat ? 1.0 : 0.35;
+		col.rgb = lerp(col.rgb, pcol, g * pa * insideAA(pd));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSOneBit(v_in);
+	}
+}

@@ -1,0 +1,203 @@
+// Total Effect Bundle - shared code for the transitions.
+//
+// Ported from short_edit_b's Beat Grammar engine (renderer/js/mg-core.js):
+// snap easing (strong expo deceleration + small overshoot), the scene palette
+// (ground / ink / accent), the video as a two-tone print, the short accent at
+// the cut point, and the film finish (vignette + grain).
+//
+// Everything that is not the picture itself is weighted so it is zero at
+// prog = 0 (exactly scene A) and prog = 1 (exactly scene B): no pop at the ends.
+//
+// Textures are sampled linear (gs_effect_set_texture_srgb) and the output is
+// linear; palette colours arrive already converted to linear.
+
+uniform float4x4 ViewProj;
+uniform texture2d tex_a;
+uniform texture2d tex_b;
+uniform float prog;     // 0..1 linear transition progress
+uniform float2 res;     // output size in pixels
+uniform float4 col_g;   // ground
+uniform float4 col_i;   // ink
+uniform float4 col_a;   // accent
+uniform float4 opt;     // x variant, y count, z two-tone (0/1), w film finish amount (0..1)
+uniform float4 opt2;    // x cut accent style, y seed, z cut time (0..1), w unused
+
+sampler_state textureSampler {
+	Filter    = Linear;
+	AddressU  = Clamp;
+	AddressV  = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData v_out;
+	v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.uv  = v_in.uv;
+	return v_out;
+}
+
+#define TR_PI 3.14159265
+
+float sat1(float x) { return clamp(x, 0.0, 1.0); }
+
+/* mg-core snap(): 1 - 2^(-10p) cos(p pi wob) */
+float snapE(float p, float wob)
+{
+	if (p <= 0.0)
+		return 0.0;
+	if (p >= 1.0)
+		return 1.0;
+	return 1.0 - exp2(-10.0 * p) * cos(p * TR_PI * wob);
+}
+float outExpo(float p) { return p >= 1.0 ? 1.0 : 1.0 - exp2(-10.0 * p); }
+float inCubic(float p) { return p * p * p; }
+float outBack(float p, float s)
+{
+	float q = p - 1.0;
+	return 1.0 + (s + 1.0) * q * q * q + s * q * q;
+}
+/* window: 0 before a, 1 after b */
+float win(float x, float a, float b) { return sat1((x - a) / (b - a)); }
+/* 0 at both ends, 1 in the middle (for overlays that must vanish at the ends) */
+float bell() { return sin(TR_PI * sat1(prog)); }
+
+float hash12(float2 p)
+{
+	float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.x + p3.y) * p3.z);
+}
+float hash11(float p)
+{
+	p = frac(p * 0.1031);
+	p *= p + 33.33;
+	p *= p + p;
+	return frac(p);
+}
+/* deterministic random in 0..1 for (k, salt) with the per-run seed */
+float rnd(float k, float salt) { return hash12(float2(k * 7.13 + salt * 1.73, opt2.y * 3.7 + salt)); }
+
+float lumv(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+/* 1080-line based size -> pixels of this output */
+float u1080() { return res.y / 1080.0; }
+float minSide() { return min(res.x, res.y); }
+
+float3 darkOf() { return lumv(col_g.rgb) < lumv(col_i.rgb) ? col_g.rgb : col_i.rgb; }
+float3 lightOf() { return lumv(col_g.rgb) < lumv(col_i.rgb) ? col_i.rgb : col_g.rgb; }
+
+/* the picture as a two-tone print in the scene colours (mg-core plate 'duo') */
+float3 duo(float3 c)
+{
+	float l = sat1((sqrt(max(lumv(c), 0.0)) - 0.08) * 1.3);
+	l = l * l * (3.0 - 2.0 * l);
+	return lerp(darkOf(), lightOf(), l);
+}
+
+float4 sampA(float2 uv) { return tex_a.Sample(textureSampler, uv); }
+
+/* scene B: two-tone while the match cut runs, back to full colour at the end */
+float4 sampB(float2 uv)
+{
+	float4 c = tex_b.Sample(textureSampler, uv);
+	float d = opt.z * (1.0 - win(prog, 0.72, 1.0));
+	c.rgb = lerp(c.rgb, duo(c.rgb), d);
+	return c;
+}
+
+/* scene A tinted toward the ground colour as the transition takes over */
+float4 groundOver(float4 a, float amount)
+{
+	return float4(lerp(a.rgb, col_g.rgb, amount), lerp(a.a, 1.0, amount));
+}
+
+/* antialiased coverage of a stroke of half-width hw at signed distance d */
+float strokeAA(float d, float hw) { return 1.0 - smoothstep(hw - 0.75, hw + 0.75, abs(d)); }
+/* antialiased inside test for signed distance d (negative = inside) */
+float insideAA(float d) { return 1.0 - smoothstep(-0.75, 0.75, d); }
+
+float sdBox(float2 p, float2 c, float2 hs)
+{
+	float2 q = abs(p - c) - hs;
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+}
+
+/* cut-point accent (mg-core cutMark): ~4 frames right after the cut time */
+float4 cutMark(float4 c, float2 px)
+{
+	float style = opt2.x;
+	if (style < 0.5)
+		return c;
+	float lt = (prog - opt2.z) / 0.016; // "frames" after the cut (~60 fps at 1 s)
+	if (lt < 0.0 || lt > 4.0)
+		return c;
+	float fr = floor(lt);
+	float W = res.x, H = res.y, u = u1080();
+	float seed = opt2.y * 13.0 + 5.0;
+	if (style < 1.5) {
+		// a cluster of hairlines in the accent, drifting apart over 3 frames
+		float y0 = 200.0 * u + rnd(seed, 3.0) * (H - 400.0 * u);
+		float x0 = rnd(seed, 4.0) * (W - 300.0 * u);
+		for (int k = 0; k < 7; k++) {
+			float kk = (float)k;
+			if (rnd(kk, seed + fr) < 0.25)
+				continue;
+			float side = (k % 2 == 1) ? 1.0 : -1.0;
+			float x = x0 + rnd(kk, seed + 5.0) * 200.0 * u + fr * 30.0 * u * side;
+			float y = y0 + kk * 9.0 * u + fr * 6.0 * u;
+			float w = (30.0 + rnd(kk, seed + 6.0) * 170.0) * u;
+			if (px.x >= x && px.x <= x + w && px.y >= y && px.y <= y + 2.0 * u)
+				c.rgb = col_a.rgb;
+		}
+	} else if (style < 2.5) {
+		// one or two frames of an inverted band
+		if (fr < 2.0) {
+			float y = rnd(seed + fr, 7.0) * H, h = (20.0 + rnd(seed + fr, 8.0) * 120.0) * u;
+			if (px.y >= y && px.y <= y + h)
+				c.rgb = saturate(1.0 - c.rgb);
+		}
+	} else if (style < 3.5) {
+		// dust specks + a small cross
+		for (int k = 0; k < 9; k++) {
+			float kk = (float)k;
+			float r = (2.0 + rnd(kk, seed + 9.0) * 5.0) * u * (1.0 - fr / 4.0);
+			float2 q = float2(rnd(kk, seed + 10.0) * W, rnd(kk, seed + 11.0) * H);
+			c.rgb = lerp(c.rgb, col_a.rgb, insideAA(length(px - q) - r));
+		}
+		float2 xq = float2(rnd(seed, 12.0) * (W - 200.0 * u) + 100.0 * u, rnd(seed, 13.0) * (H - 400.0 * u) + 200.0 * u);
+		float2 d = abs(px - xq);
+		if ((d.x < 18.0 * u && d.y < 1.0 * u) || (d.y < 18.0 * u && d.x < 1.0 * u))
+			c.rgb = col_a.rgb;
+	} else {
+		// a solid accent block snapping across one edge
+		if (fr < 3.0) {
+			bool left = rnd(seed, 14.0) < 0.5;
+			float bw = 26.0 * u;
+			bool inX = left ? px.x < bw : px.x > W - bw;
+			if (inX && px.y < H * (0.3 + fr * 0.3))
+				c.rgb = col_a.rgb;
+		}
+	}
+	return c;
+}
+
+/* film surface: vignette + grain, only while the transition runs */
+float4 finishFx(float4 c, float2 uv)
+{
+	float amt = opt.w * bell();
+	float2 d = uv - 0.5;
+	c.rgb *= lerp(1.0, 1.0 - dot(d, d) * 0.9, amt);
+	float g = hash12(uv * res + floor(prog * 240.0) * 17.31) - 0.5;
+	c.rgb = max(c.rgb + g * 0.11 * amt, 0.0);
+	return c;
+}
+
+float4 outPx(float4 c, float2 uv)
+{
+	c = cutMark(c, uv * res);
+	return finishFx(c, uv);
+}

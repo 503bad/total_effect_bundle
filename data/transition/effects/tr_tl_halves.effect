@@ -1,0 +1,110 @@
+// TILE HALVES (short_edit_b layouts-tile.js halves() 半円反転 / 半円リング):
+// discs: the frame closes into a grid of picture discs, each cut along a
+// diameter; in a diagonal wave one half of every disc folds over the
+// diameter like a page - scene A on its front, scene B on its back - and
+// uncovers B beneath it, then the discs swell back into the frame.
+// rings: the frame becomes concentric rings; in every ring a half of
+// scene B turns in, a quarter per beat in alternating directions, then the
+// other half follows, ring after ring from the centre out.
+// opt.x = 0 discs, 1 rings; opt.y = discs across / number of rings
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float4 PSTlHalves(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float n = clamp(opt.y, 3.0, 12.0);
+	float m = win(prog, 0.0, 0.08) * (1.0 - win(prog, 0.92, 1.0));
+	float4 cA = sampA(uv);
+	float4 cB = sampB(uv);
+	float4 under = prog < 0.5 ? cA : cB;
+	float4 bg = lerp(under, float4(col_g.rgb, 1.0), m);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		float cs = res.x / n;
+		float rows = ceil(res.y / cs);
+		float y0 = (res.y - rows * cs) * 0.5;
+		float cI = clamp(floor(px.x / cs), 0.0, n - 1.0);
+		float rI = clamp(floor((px.y - y0) / cs), 0.0, rows - 1.0);
+		float i = rI * n + cI;
+		float2 hc = float2((cI + 0.5) * cs, y0 + (rI + 0.5) * cs);
+		float2 l = px - hc;
+
+		float rc = 0.7072 * cs + 1.0;
+		float rD = lerp(rc, 0.48 * cs, snapE(win(prog, 0.02, 0.2), 1.1));
+		rD = lerp(rD, rc, snapE(win(prog, 0.8, 0.98), 1.0));
+
+		float tf = 0.22 + 0.36 * (cI + rI) / max(n + rows - 2.0, 1.0);
+		float f = win(prog, tf, tf + 0.2);
+		f = f * f * (3.0 - 2.0 * f);
+		float c = cos(TR_PI * f);
+		float ac = max(abs(c), 0.001);
+		float a0 = fmod(i, 4.0) * TR_PI * 0.5;
+		float2 nn = float2(cos(a0), sin(a0)), pp = float2(-nn.y, nn.x);
+		float ln = dot(l, nn), lp = dot(l, pp);
+
+		// what lies under the leaf: B on its side, A on the other
+		float4 dc = ln > 0.0 ? cB : cA;
+		// the leaf: front (A) on the + side while c > 0, back (B) on the - side after
+		bool front = c > 0.0;
+		bool onSide = front ? ln >= 0.0 : ln <= 0.0;
+		float dl = length(float2(ln / ac, lp)) - rD;
+		if (onSide && abs(ln) <= rD * ac + 1.0) {
+			float2 src = hc + nn * (ln / ac) + pp * lp;
+			float4 lc = front ? sampA(src / res) : sampB(src / res);
+			lc.rgb *= 1.0 - 0.35 * (1.0 - abs(c));
+			dc = lerp(dc, lc, insideAA(dl * ac));
+		}
+		col = lerp(bg, dc, insideAA(length(l) - rD));
+	} else {
+		float2 C = res * 0.5;
+		float2 l = px - C;
+		float rl = length(l);
+		float rw = 0.5 * length(res) / n;
+		float k = min(floor(rl / rw), n - 1.0);
+		float gap = 10.0 * u * m;
+
+		float t1 = 0.10 + 0.36 * k / max(n - 1.0, 1.0);
+		float w1 = snapE(win(prog, t1, t1 + 0.2), 1.2);
+		float w2 = snapE(win(prog, t1 + 0.28, t1 + 0.48), 1.2);
+		float w = 0.5 * w1 + 0.5 * w2;
+		float dir = fmod(k, 2.0) > 0.5 ? -1.0 : 1.0;
+		float alpha = dir * TR_PI * 0.5 * (w1 + w2) + k * 0.6 + rnd(3.0, 70.0) * 6.2832;
+		float ang = atan2(l.y, l.x) - alpha;
+		ang = ang - 6.2832 * floor(ang / 6.2832);
+		if (dir < 0.0)
+			ang = 6.2832 - ang;
+		float covB;
+		if (w >= 1.0)
+			covB = 1.0;
+		else if (w <= 0.0)
+			covB = 0.0;
+		else {
+			float e = min(ang, 6.2832 * w - ang) * max(rl, 1.0);
+			covB = insideAA(-e);
+		}
+		float4 rc4 = lerp(cA, cB, covB);
+		float dg = k > 0.5 ? rl - k * rw : 1e9;
+		col = lerp(bg, rc4, gap > 0.01 ? insideAA(gap - dg) : 1.0);
+		// accent dot on the centre
+		col.rgb = lerp(col.rgb, col_a.rgb, bell() * insideAA(rl - 10.0 * u));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlHalves(v_in);
+	}
+}

@@ -1,0 +1,132 @@
+// THEME / CYBERPUNK (short_edit_b layouts-theme-b.js, cyberpunk theme: reticle / datastream /
+// terminal, landscape): signal, scan and lock-on.
+//   opt.x = 0 scan   : a scan line sweeps down; above it the feed is B, below it A; around the
+//                      line horizontal slices tear sideways with an RGB split and CRT lines
+//   opt.x = 1 stream : columns of falling data, stepped on eighth notes; each stream head is
+//                      bright, its tail is block glyphs, and B is behind it
+//   opt.x = 2 lockon : a reticle jumps to a new target on every beat, lock-on brackets close in
+//                      after it lands; the window onto B grows with each lock and takes the frame
+#include "tr_common.effect"
+
+float4 cyKey(float i)
+{
+	if (i < 0.5) return float4(0.30, 0.36, 0.0, 0.0);
+	if (i < 1.5) return float4(0.30, 0.36, 0.20, 0.0);
+	if (i < 2.5) return float4(0.68, 0.58, 0.28, 0.0);
+	if (i < 3.5) return float4(0.44, 0.44, 0.40, 0.0);
+	return float4(0.5, 0.5, 1.06, 0.0);
+}
+float cyT(float i) { return 0.05 + i * 0.2; }
+
+float4 PSCyber(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float ov = sat1(prog / 0.04) * sat1((1.0 - prog) / 0.1);
+	float tq = floor(prog * 60.0);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		// ---- scan glitch
+		float band = 0.18 * H;
+		float e = smoothstep(0.04, 0.92, prog);
+		float Y = lerp(-band, H + band, e);
+		float dy = px.y - Y;
+		float g = sat1(1.0 - abs(dy) / band);
+		float4 a = sampA(uv), b = sampB(uv);
+		col = dy < 0.0 ? b : a;
+		if (g > 0.0) {
+			float sh = rnd(floor(px.y / (40.0 * u)), tq) > 0.5 ? 6.0 : 26.0;
+			float sid = floor(px.y / (sh * u));
+			float off = (rnd(sid, tq + 3.0) - 0.5) * 140.0 * u * g * g;
+			bool useB = rnd(sid, tq + 7.0) < 0.5 - dy / band * 0.5;
+			float sp = 8.0 * u * g;
+			float2 q0 = float2(px.x + off, px.y);
+			float r0 = useB ? sampB(saturate((q0 + float2(sp, 0.0)) / res)).r : sampA(saturate((q0 + float2(sp, 0.0)) / res)).r;
+			float g0 = useB ? sampB(saturate(q0 / res)).g : sampA(saturate(q0 / res)).g;
+			float b0 = useB ? sampB(saturate((q0 - float2(sp, 0.0)) / res)).b : sampA(saturate((q0 - float2(sp, 0.0)) / res)).b;
+			float4 gcol = float4(r0, g0, b0, 1.0);
+			gcol.rgb *= 1.0 - 0.25 * g * (fmod(floor(px.y / (3.0 * u)), 2.0) < 0.5 ? 1.0 : 0.0);
+			// tear only some slices, keep the rest clean so the seam stays readable
+			float tear = rnd(sid, tq + 11.0) < 0.55 + 0.4 * g ? 1.0 : 0.0;
+			col = lerp(col, gcol, tear);
+		}
+		col.rgb = lerp(col.rgb, col_i.rgb, ov * (strokeAA(dy, 1.2 * u) + 0.25 * strokeAA(dy, 8.0 * u)));
+	} else if (opt.x < 1.5) {
+		// ---- data streams
+		float cw = 22.0 * u;
+		float j = floor(px.x / cw);
+		float dur = 0.42 + rnd(j, 61.0) * 0.36;
+		float dl = rnd(j, 62.0) * (0.93 - dur - 0.03) + 0.03;
+		float tl = (8.0 + floor(rnd(j, 63.0) * 12.0)) * cw;
+		float t8 = floor(prog * 48.0) / 48.0;
+		float yh = lerp(-2.0 * cw, H + tl, sat1((t8 - dl) / dur));
+		float4 a = sampA(uv), b = sampB(uv);
+		float dd = yh - px.y;
+		col = dd < 0.0 ? a : b;
+		if (dd >= 0.0 && dd < tl) {
+			float fade = 1.0 - dd / tl;
+			col.rgb = lerp(col.rgb, col_g.rgb, 0.75 * fade);
+			// a block glyph in every cell: 3x5 bits that change with the step
+			float2 cell = floor(px / cw);
+			float2 lc = (px - cell * cw) / cw;
+			float2 gb = floor((lc - 0.15) / 0.7 * float2(3.0, 5.0));
+			float inG = (lc.x > 0.15 && lc.x < 0.85 && lc.y > 0.15 && lc.y < 0.85) ? 1.0 : 0.0;
+			float bit = hash12(cell * 3.1 + gb + floor(t8 * 48.0) * 0.37) > 0.45 ? 1.0 : 0.0;
+			bool isHead = dd < cw;
+			float3 gc = isHead ? lerp(col_i.rgb, float3(1.0, 1.0, 1.0), 0.6) : lerp(col_g.rgb, col_i.rgb, fade);
+			col.rgb = lerp(col.rgb, gc, inG * bit * (isHead ? 1.0 : 0.9));
+		}
+	} else {
+		// ---- lock-on
+		float4 r = cyKey(0.0);
+		float kk = 0.0;
+		float lastT = 0.0;
+		for (int i = 0; i < 4; i++) {
+			float fi = (float)i;
+			float k = snapE(sat1((prog - cyT(fi)) / 0.07), 1.3);
+			r = lerp(r, cyKey(fi + 1.0), k);
+			if (prog >= cyT(fi)) { kk = k; lastT = cyT(fi); }
+		}
+		float2 cc = r.xy * res;
+		float2 hs = float2(r.z * W, r.z * H) * 0.5;
+		float d = sdBox(px, cc, hs);
+		float4 a = groundOver(sampA(uv), 0.55 * win(prog, 0.0, 0.12));
+		float4 b = sampB(uv);
+		// RGB split for a few frames after each jump
+		float jl = prog - lastT;
+		float spl = (jl > 0.0 && jl < 0.05) ? (1.0 - jl / 0.05) * 6.0 * u : 0.0;
+		if (spl > 0.0) {
+			b.r = sampB(saturate((px + float2(spl, 0.0)) / res)).r;
+			b.b = sampB(saturate((px - float2(spl, 0.0)) / res)).b;
+		}
+		col = lerp(a, b, r.z > 0.001 ? insideAA(d) : 0.0);
+		float fin = win(prog, 0.65, 0.8);
+		float vis = ov * (1.0 - fin);
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.8 * vis * (r.z > 0.001 ? strokeAA(d, 0.75 * u) : 0.0));
+		// crosshair through the target, broken around the window
+		float xhair = min(strokeAA(px.x - cc.x, 0.5 * u) + strokeAA(px.y - cc.y, 0.5 * u), 1.0) * (d > 14.0 * u ? 1.0 : 0.0);
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.4 * vis * xhair);
+		// lock-on brackets close in after landing
+		float gap = (12.0 + 40.0 * (1.0 - snapE(sat1((prog - lastT - 0.05) / 0.08), 1.5))) * u;
+		float2 q = abs(px - cc) - (hs + gap);
+		float L = 30.0 * u, T = 3.0 * u;
+		float br = ((q.x > -T && q.x < 0.0 && q.y > -L && q.y < 0.0) || (q.y > -T && q.y < 0.0 && q.x > -L && q.x < 0.0)) ? 1.0 : 0.0;
+		col.rgb = lerp(col.rgb, col_a.rgb, vis * br * (r.z > 0.001 ? 1.0 : 0.0));
+		// a scan line sweeping down twice
+		float sy = frac(prog * 2.0) * H;
+		col.rgb = lerp(col.rgb, col_a.rgb, 0.35 * vis * strokeAA(px.y - sy, 0.75 * u));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCyber(v_in);
+	}
+}

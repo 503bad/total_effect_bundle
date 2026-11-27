@@ -1,0 +1,76 @@
+// CARD DECK (short_edit_b layouts-beat.js MOTION 'deck', landscape card):
+// the picture becomes the front card of a stack. On the beat the front card
+// (scene A) is dealt off the side with a short echo trail while the cards
+// behind step forward; the new front card (scene B) grows back to full bleed.
+// opt.x = deal direction (0 left, 1 right)
+#include "tr_common.effect"
+
+/* coverage of a card at depth dd (0 front), the card size sc, deal shift sx */
+float dkCard(float2 px, float dd, float sc, float sx, float u)
+{
+	float s = 1.0 - max(dd, 0.0) * 0.07;
+	float2 cc = res * 0.5 + float2(sx, -max(dd, 0.0) * 46.0 * u);
+	return sdBox(px, cc, res * 0.5 * sc * s);
+}
+
+float2 dkSrc(float2 px, float dd, float sc, float sx, float u)
+{
+	float s = 1.0 - max(dd, 0.0) * 0.07;
+	float2 cc = res * 0.5 + float2(sx, -max(dd, 0.0) * 46.0 * u);
+	return (res * 0.5 + (px - cc) / (sc * s)) / res;
+}
+
+float4 PSDeck(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float side = opt.x > 0.5 ? 1.0 : -1.0;
+
+	// card size: full frame -> card -> full frame
+	float sh = min(snapE(win(prog, 0.0, 0.22), 1.2), 1.0 - snapE(win(prog, 0.72, 1.0), 1.0));
+	float sc = lerp(1.0, 0.72, sh);
+	// the deal
+	float lk = win(prog, 0.3, 0.62);
+	float k = snapE(lk, 1.2);
+	float v = (lk > 0.0 && lk < 1.0) ? 1.0 - outExpo(lk) : 0.0;
+	float sxA = side * k * res.x * 1.1;
+
+	float4 col = float4(col_g.rgb, 1.0);
+	float kl = 0.5 * sh;
+	// back card (scene B washed toward the ground), then B, then A on top
+	float d2 = dkCard(px, 2.0 - k, sc, 0.0, u);
+	if (d2 <= 0.0) {
+		col = sampB(dkSrc(px, 2.0 - k, sc, 0.0, u));
+		col.rgb = lerp(col.rgb, col_g.rgb, 0.55);
+	}
+	col.rgb = lerp(col.rgb, col_i.rgb, kl * strokeAA(d2, 0.75 * u));
+	float d1 = dkCard(px, 1.0 - k, sc, 0.0, u);
+	if (d1 <= 0.0)
+		col = sampB(dkSrc(px, 1.0 - k, sc, 0.0, u));
+	col.rgb = lerp(col.rgb, col_i.rgb, kl * strokeAA(d1, 0.75 * u));
+	// echo of the dealt card
+	if (v > 0.05) {
+		for (int q = 3; q >= 1; q--) {
+			float sq = sxA - side * (float)q * v * 50.0 * u;
+			if (dkCard(px, 0.0, sc, sq, u) <= 0.0)
+				col = lerp(col, sampA(dkSrc(px, 0.0, sc, sq, u)), 0.3);
+		}
+	}
+	if (k < 1.0) {
+		float d0 = dkCard(px, 0.0, sc, sxA, u);
+		if (d0 <= 0.0)
+			col = sampA(dkSrc(px, 0.0, sc, sxA, u));
+		col.rgb = lerp(col.rgb, col_i.rgb, kl * strokeAA(d0, 0.75 * u));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDeck(v_in);
+	}
+}

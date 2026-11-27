@@ -1,0 +1,196 @@
+// THEME / METAL (short_edit_b layouts-theme-b.js, metal theme: chrome / press / lathe / laser,
+// landscape): machined surfaces and machine work.
+//   opt.x = 0 chrome : a slanted band of brushed chrome sweeps across; it reflects the picture
+//                      it passes, and B is polished behind it (a fading sheen)
+//   opt.x = 1 press  : two brushed-steel plates slam shut over A (accelerating, impact shake),
+//                      hold, and spring open on B
+//   opt.x = 2 lathe  : a spun-metal disc with grooves and a highlight that indexes 45 degrees per
+//                      beat; the cutting tool moves outward and the bore it leaves is B
+//   opt.x = 3 laser  : a laser traces a rectangle into A, the cut piece drops away onto B, and
+//                      the hole widens out to the frame
+#include "tr_common.effect"
+
+float3 mtSrgb(float3 c) { return pow(c, 2.2); }
+
+/* short_edit_b theme-kit chrome(): stops 0 #f4f6f8, .42 #8a929c, .5 #2a2f36, .58 #c9d0d8, 1 light */
+float3 chromeAt(float v)
+{
+	float3 c0 = mtSrgb(float3(0.957, 0.965, 0.973));
+	float3 c1 = mtSrgb(float3(0.541, 0.573, 0.612));
+	float3 c2 = mtSrgb(float3(0.165, 0.184, 0.212));
+	float3 c3 = mtSrgb(float3(0.788, 0.816, 0.847));
+	float3 c4 = lerp(float3(1.0, 1.0, 1.0), col_i.rgb, 0.3);
+	if (v < 0.42) return lerp(c0, c1, v / 0.42);
+	if (v < 0.5) return lerp(c1, c2, (v - 0.42) / 0.08);
+	if (v < 0.58) return lerp(c2, c3, (v - 0.5) / 0.08);
+	return lerp(c3, c4, (v - 0.58) / 0.42);
+}
+
+/* brushed: fine horizontal streaks */
+float brushedAt(float2 px, float u)
+{
+	float row = floor(px.y / (3.0 * u));
+	return (hash11(row * 0.37 + 4.1) - 0.5) * 0.16;
+}
+
+float2 mtShake(float t0, float amp, float salt)
+{
+	float lt = prog - t0;
+	if (lt < 0.0 || lt > 0.04)
+		return float2(0.0, 0.0);
+	float fr = floor(lt * 600.0);
+	return (float2(rnd(fr, salt), rnd(fr, salt + 1.0)) - 0.5) * amp * (1.0 - lt / 0.04);
+}
+
+float4 PSMetal(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float ov = sat1(prog / 0.04) * sat1((1.0 - prog) / 0.1);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		// ---- chrome sweep
+		float bw = 0.22 * W;
+		float sl = 0.35;
+		float xs = px.x + (px.y - H * 0.5) * sl;
+		float pad = H * 0.5 * sl + 2.0;
+		float e = smoothstep(0.04, 0.9, prog);
+		float x0 = lerp(-bw - pad, W + pad, e);
+		float4 a = sampA(uv), b = sampB(uv);
+		col = xs < x0 ? b : a;
+		// sheen on the freshly polished B
+		float sh = xs < x0 ? exp(-(x0 - xs) / (120.0 * u)) : 0.0;
+		col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), 0.3 * sh * ov);
+		if (xs >= x0 && xs < x0 + bw) {
+			float v = (xs - x0) / bw;
+			float l = lumv(a.rgb);
+			float3 cm = chromeAt(v) * (0.75 + 0.5 * l) * (1.0 + brushedAt(px, u));
+			col.rgb = cm;
+			float ed = min(xs - x0, x0 + bw - xs);
+			col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), 0.8 * (1.0 - smoothstep(0.0, 2.0 * u, ed)));
+		}
+	} else if (opt.x < 1.5) {
+		// ---- press
+		float cl = inCubic(win(prog, 0.04, 0.38));
+		float op = snapE(win(prog, 0.52, 1.0), 1.3);
+		float hgt = H * 0.5 * (prog < 0.45 ? cl : 1.0 - op);
+		float2 shk = mtShake(0.38, 22.0 * u, 3.0);
+		float2 p = px + shk;
+		float4 sc = prog < 0.45 ? sampA(saturate(p / res)) : sampB(saturate(p / res));
+		col = sc;
+		bool top = p.y < hgt;
+		bool bot = p.y > H - hgt;
+		if (hgt > 0.0 && (top || bot)) {
+			float3 steel = lerp(col_g.rgb, col_i.rgb, 0.35);
+			float3 m = steel * (1.0 + brushedAt(p, u) * 1.6);
+			// bevel at the closing edge: a bright line and a dark line
+			float de = top ? hgt - p.y : p.y - (H - hgt);
+			m = lerp(m, float3(1.0, 1.0, 1.0) * 0.9, 1.0 - smoothstep(2.0 * u, 4.0 * u, de));
+			m = lerp(m, m * 0.35, (1.0 - smoothstep(6.0 * u, 9.0 * u, de)) * smoothstep(3.0 * u, 4.0 * u, de));
+			// rivets along the plate, 40px in from the edge
+			float rx = frac(p.x / (160.0 * u)) * 160.0 * u - 80.0 * u;
+			float ry = de - 40.0 * u;
+			float rv = insideAA(length(float2(rx, ry)) - 7.0 * u);
+			m = lerp(m, steel * 1.5, rv);
+			col.rgb = m;
+		}
+		// the joint line while closed
+		float jt = (prog > 0.37 && prog < 0.55) ? strokeAA(p.y - H * 0.5, 1.0 * u) : 0.0;
+		col.rgb = lerp(col.rgb, col_a.rgb, jt);
+	} else if (opt.x < 2.5) {
+		// ---- lathe
+		float2 c = res * 0.5;
+		float2 d = px - c;
+		float r = length(d);
+		float Dmax = length(res) * 0.5 + 6.0 * u;
+		float ed = snapE(win(prog, 0.02, 0.2), 1.2);
+		float Rb = lerp(0.0, Dmax, smoothstep(0.18, 0.92, prog));
+		float Rd = max(ed * 0.46 * H, Rb + 60.0 * u * ed);
+		float beat = prog / 0.1;
+		float bi = floor(beat);
+		float rot = (bi + snapE(sat1((beat - bi) / 0.3), 1.3)) * TR_PI * 0.25;
+		float ang = atan2(d.y, d.x);
+		float hl = pow(abs(cos(ang - rot)), 8.0);
+		float groove = 0.5 + 0.5 * sin(r / (3.0 * u));
+		float3 dk = mtSrgb(float3(0.12, 0.13, 0.15)), lt = mtSrgb(float3(0.86, 0.89, 0.92));
+		float3 metal = lerp(dk, lt, 0.25 + 0.6 * hl) * (0.92 + 0.08 * groove);
+		// the freshly cut groove just outside the bore is brighter
+		metal = lerp(metal, lt, 0.6 * exp(-max(r - Rb, 0.0) / (14.0 * u)));
+		float4 a = groundOver(sampA(uv), 0.35 * ov);
+		col = a;
+		float live = sat1(Rd - 0.5);
+		col.rgb = lerp(col.rgb, metal, live * insideAA(r - Rd));
+		col.rgb = lerp(col.rgb, dk, live * ov * strokeAA(r - Rd, 1.5 * u));
+		col = lerp(col, sampB(uv), Rb > 0.5 ? insideAA(r - Rb) : 0.0);
+		// the cutting edge: a hot accent ring
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * (Rb > 0.5 ? strokeAA(r - Rb, 2.0 * u) : 0.0));
+	} else {
+		// ---- laser cut
+		float2 r0 = float2(0.12 * W, 0.14 * H), r1 = float2(0.88 * W, 0.86 * H);
+		float2 rc = (r0 + r1) * 0.5, rh = (r1 - r0) * 0.5;
+		float pw = r1.x - r0.x, ph = r1.y - r0.y;
+		float P = 2.0 * (pw + ph);
+		float tp = smoothstep(0.04, 0.46, prog) * P;
+		// drop of the cut piece, and the hole widening to the frame
+		float fd = win(prog, 0.48, 0.78);
+		float2 drop = float2(0.04 * W * fd, inCubic(fd) * 0.95 * H);
+		float ho = snapE(win(prog, 0.7, 1.0), 1.0);
+		float2 hc = lerp(rc, res * 0.5, ho);
+		float2 hh = lerp(rh, res * 0.5 + 4.0 * u, ho);
+		float inHole = (prog >= 0.48) ? insideAA(sdBox(px, hc, hh)) : 0.0;
+		float4 a = sampA(uv);
+		float2 q = px - drop;
+		float4 piece = groundOver(sampA(saturate(q / res)), 0.3 * fd);
+		float inPiece = insideAA(sdBox(q, rc, rh));
+		float4 under = lerp(sampB(uv), piece, inPiece);
+		col = lerp(a, under, inHole);
+		// the kerf: nearest edge and its distance along the path (clockwise from top left)
+		float dT = abs(px.y - r0.y), dR = abs(px.x - r1.x), dB = abs(px.y - r1.y), dL = abs(px.x - r0.x);
+		float inX = (px.x >= r0.x && px.x <= r1.x) ? 1.0 : 0.0;
+		float inY = (px.y >= r0.y && px.y <= r1.y) ? 1.0 : 0.0;
+		float dist = 100000.0, par = 0.0;
+		if (inX > 0.5 && dT < dist) { dist = dT; par = px.x - r0.x; }
+		if (inY > 0.5 && dR < dist) { dist = dR; par = pw + (px.y - r0.y); }
+		if (inX > 0.5 && dB < dist) { dist = dB; par = pw + ph + (r1.x - px.x); }
+		if (inY > 0.5 && dL < dist) { dist = dL; par = 2.0 * pw + ph + (r1.y - px.y); }
+		float cut = par <= tp ? 1.0 : 0.0;
+		float heat = exp(-max(tp - par, 0.0) / (260.0 * u));
+		float kerfA = cut * (1.0 - fd) * ov;
+		col.rgb = lerp(col.rgb, darkOf(), kerfA * strokeAA(dist, 1.0 * u));
+		col.rgb = lerp(col.rgb, col_a.rgb, kerfA * heat * (strokeAA(dist, 1.8 * u) + 0.35 * strokeAA(dist, 7.0 * u)));
+		// the beam head: a bright point with a glow and a few sparks
+		if (tp > 0.0 && tp < P) {
+			float2 hp;
+			if (tp < pw) hp = float2(r0.x + tp, r0.y);
+			else if (tp < pw + ph) hp = float2(r1.x, r0.y + tp - pw);
+			else if (tp < 2.0 * pw + ph) hp = float2(r1.x - (tp - pw - ph), r1.y);
+			else hp = float2(r0.x, r1.y - (tp - 2.0 * pw - ph));
+			float hd = length(px - hp);
+			col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), ov * insideAA(hd - 4.0 * u));
+			col.rgb = lerp(col.rgb, col_a.rgb, 0.5 * ov * exp(-hd / (18.0 * u)));
+			for (int k = 0; k < 8; k++) {
+				float fk = (float)k;
+				float sa = rnd(fk, floor(prog * 120.0)) * 6.2831853;
+				float sr = (10.0 + rnd(fk, 71.0 + floor(prog * 120.0)) * 50.0) * u;
+				float2 sp = hp + float2(cos(sa), sin(sa)) * sr;
+				col.rgb = lerp(col.rgb, col_a.rgb, ov * insideAA(length(px - sp) - 1.6 * u));
+			}
+		}
+		// the hole edge glows and cools
+		float he = (prog >= 0.48) ? strokeAA(sdBox(px, hc, hh), 1.5 * u) : 0.0;
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * he * (1.0 - win(prog, 0.55, 0.85)));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMetal(v_in);
+	}
+}

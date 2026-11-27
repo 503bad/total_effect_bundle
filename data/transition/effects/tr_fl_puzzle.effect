@@ -1,0 +1,142 @@
+// FLAT PUZZLE (short_edit_b layouts-flat.js FAM.quad 映像のパズル, landscape):
+// scene A becomes a sliding-tile puzzle. The last tile drops out to make the
+// gap, then tile after tile slides into the gap along a snake path; every
+// tile turns over as it slides and lands as its new slot's piece of scene B.
+// The last slot fills with B and the grid closes up.
+// For a pixel only two tiles can be over its slot (the one leaving it and the
+// one arriving), so there is no loop over the grid.
+// opt.x = grid (0: 4x3, 1: 3x2, 2: 6x4), opt.y = corners (0 square, 1 rounded)
+#include "tr_common.effect"
+
+float sdRBox(float2 p, float2 b, float r)
+{
+	float2 q = abs(p) - b + r;
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+/* centre of the slot at snake position P */
+float2 slotC(float P, float cols, float x0, float y0, float tw, float th, float gp)
+{
+	float row = floor(P / cols);
+	float c = fmod(P, cols);
+	if (fmod(row, 2.0) > 0.5)
+		c = cols - 1.0 - c; // snake path
+	return float2(x0 + c * (tw + gp) + tw * 0.5, y0 + row * (th + gp) + th * 0.5);
+}
+
+float4 PSFlPuzzle(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float cols = opt.x < 0.5 ? 4.0 : (opt.x < 1.5 ? 3.0 : 6.0);
+	float rows = opt.x < 0.5 ? 3.0 : (opt.x < 1.5 ? 2.0 : 4.0);
+	float N = cols * rows;
+
+	float m = win(prog, 0.0, 0.06) * (1.0 - win(prog, 0.92, 1.0));
+	float gp = 10.0 * u * m, x0 = 50.0 * u * m, y0 = 50.0 * u * m;
+	float tw = (res.x - 2.0 * x0 - gp * (cols - 1.0)) / cols;
+	float th = (res.y - 2.0 * y0 - gp * (rows - 1.0)) / rows;
+	float rr = opt.y > 0.5 ? 24.0 * u * m : 0.0;
+	float2 hs = float2(tw, th) * 0.5;
+
+	// slot (and snake position) under this pixel
+	float c = clamp(floor((px.x - x0 + gp * 0.5) / (tw + gp)), 0.0, cols - 1.0);
+	float row = clamp(floor((px.y - y0 + gp * 0.5) / (th + gp)), 0.0, rows - 1.0);
+	float P = row * cols + (fmod(row, 2.0) > 0.5 ? cols - 1.0 - c : c);
+
+	float d = 0.70 / (N - 2.0 + 1.4);
+	float D = 1.4 * d;
+
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 col = lerp(under, float4(col_g.rgb, 1.0), m);
+
+	float bestD = 1e9;
+	float2 bestS = px;
+	bool bestB = false;
+
+	// candidate 1: the tile that starts in this slot (leaving it, or vanishing)
+	{
+		float2 home = slotC(P, cols, x0, y0, tw, th, gp);
+		float2 cen = home;
+		float2 sc = float2(1.0, 1.0);
+		bool isB = false;
+		float2 src = home;
+		float lin = 0.0;
+		if (P > N - 1.5) {
+			float sv = 1.0 - inCubic(win(prog, 0.03, 0.13));
+			sc = float2(sv, sv);
+		} else {
+			float k = N - 1.0 - P;
+			lin = sat1((prog - 0.14 - (k - 1.0) * d) / D);
+			float2 dest = slotC(P + 1.0, cols, x0, y0, tw, th, gp);
+			cen = lerp(home, dest, snapE(lin, 1.3));
+			float f = max(abs(cos(TR_PI * lin)), 0.02);
+			sc = abs(dest.x - home.x) > 1.0 ? float2(f, 1.0) : float2(1.0, f);
+			isB = lin >= 0.5;
+			src = isB ? dest : home;
+		}
+		if (sc.x > 0.002) {
+			float2 l = (px - cen) / sc;
+			float dd = sdRBox(l, hs, rr) * min(sc.x, sc.y);
+			if (dd < bestD) {
+				bestD = dd;
+				bestS = src + l;
+				bestB = isB;
+			}
+		}
+		// gap marker: the accent square sits in the slot this tile just left
+		if (P < N - 1.5) {
+			float kin = P > 0.5 ? sat1((prog - 0.14 - (N - 1.0 - P) * d) / D) : 0.0;
+			float gone = sat1(lin * 3.0) * (1.0 - sat1(kin * 3.0));
+			col.rgb = lerp(col.rgb, col_a.rgb, gone * bell() * insideAA(sdBox(px, home, float2(14.0, 14.0) * u)));
+		}
+	}
+	// candidate 2: the tile arriving into this slot from the previous one
+	if (P > 0.5) {
+		float k = N - P; // step of tile P-1
+		float lin = sat1((prog - 0.14 - (k - 1.0) * d) / D);
+		if (lin > 0.0) {
+			float2 from = slotC(P - 1.0, cols, x0, y0, tw, th, gp);
+			float2 home = slotC(P, cols, x0, y0, tw, th, gp);
+			float2 cen = lerp(from, home, snapE(lin, 1.3));
+			float f = max(abs(cos(TR_PI * lin)), 0.02);
+			float2 sc = abs(home.x - from.x) > 1.0 ? float2(f, 1.0) : float2(1.0, f);
+			float2 l = (px - cen) / sc;
+			float dd = sdRBox(l, hs, rr) * min(sc.x, sc.y);
+			if (dd < 0.75 || dd < bestD) {
+				bestD = dd;
+				bestB = lin >= 0.5;
+				bestS = (bestB ? home : from) + l;
+			}
+		}
+	} else {
+		// slot 0 is the last gap: scene B's tile grows into it
+		float sg = snapE(win(prog, 0.84, 0.94), 1.3);
+		if (sg > 0.002) {
+			float2 home = slotC(0.0, cols, x0, y0, tw, th, gp);
+			float2 l = (px - home) / sg;
+			float dd = sdRBox(l, hs, rr) * sg;
+			if (dd < bestD) {
+				bestD = dd;
+				bestS = home + l;
+				bestB = true;
+			}
+		}
+	}
+
+	if (bestD < 1.0) {
+		float4 pc = bestB ? sampB(bestS / res) : sampA(bestS / res);
+		col = lerp(col, pc, insideAA(bestD));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlPuzzle(v_in);
+	}
+}

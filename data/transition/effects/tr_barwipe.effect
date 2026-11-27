@@ -1,0 +1,41 @@
+// BAR WIPE (short_edit_b layouts-beat.js BIG 'bar-wipe'):
+// the bar change as one hard-edged wipe: scene B slides its edge up from the
+// bottom with a snap, an accent hairline riding the edge, while the old
+// picture holds with a slight push.
+// opt.x = from (0 bottom, 1 top, 2 left, 3 right)
+#include "tr_common.effect"
+
+float4 PSBarWipe(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float var = opt.x;
+	bool hz = var > 1.5;
+	float span = hz ? res.x : res.y;
+	float along = hz ? px.x : px.y;
+	// distance from the edge the wipe starts at
+	bool fromFar = (var < 0.5) || (var > 2.5);
+	float t = fromFar ? span - along : along;
+
+	float k = snapE(win(prog, 0.04, 0.8), 1.1);
+	float e = span * k;
+
+	float2 c = res * 0.5;
+	float zA = 1.0 + 0.06 * win(prog, 0.0, 0.8);
+	float zB = 1.0 + 0.03 * (1.0 - win(prog, 0.4, 1.0));
+	float4 col = t < e ? sampB((c + (px - c) / zB) / res) : sampA((c + (px - c) / zA) / res);
+
+	float g = sat1(bell() * 6.0);
+	col.rgb = lerp(col.rgb, col_a.rgb, g * strokeAA(t - e, 3.0 * u));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBarWipe(v_in);
+	}
+}

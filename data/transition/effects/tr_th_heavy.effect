@@ -1,0 +1,151 @@
+// THEME / HEAVY METAL (short_edit_b layouts-theme-modern.js, heavy metal theme: blade / subbass /
+// feedback, landscape): weight and edge.
+//   opt.x = 0 blade    : three blade cuts cross scene A on three beats (a hot line, then a
+//                        hairline scar), the sides slip along each cut; then the pieces drop
+//                        with weight (staggered, accelerating) onto scene B
+//   opt.x = 1 crush    : scene B comes down like a slab in four hits and crushes A flat into
+//                        the floor; every hit compresses and shakes the frame
+//   opt.x = 2 feedback : echoes of the picture leave the centre and grow toward the camera,
+//                        fading from the accent into the ground; under the densest echo the
+//                        core switches to B, which punches in and settles
+#include "tr_common.effect"
+
+/* cut k: x,y = a point on the cut, z = angle, w = time */
+float4 hvCut(float k)
+{
+	float W = res.x, H = res.y;
+	float r1 = rnd(k, 11.0), r2 = rnd(k, 12.0), r3 = rnd(k, 13.0);
+	if (k < 0.5)
+		return float4(W * (0.35 + 0.3 * r1), H * (0.30 + 0.2 * r2), -0.35 + 0.3 * r3, 0.08);
+	if (k < 1.5)
+		return float4(W * (0.40 + 0.2 * r1), H * 0.5, 1.25 + 0.3 * r3, 0.22);
+	return float4(W * (0.40 + 0.3 * r1), H * (0.60 + 0.2 * r2), 0.15 + 0.3 * r3, 0.36);
+}
+
+/* decaying impact shake (px), for a hit at time t0 */
+float2 hvShake(float t0, float amp, float salt)
+{
+	float lt = prog - t0;
+	if (lt < 0.0 || lt > 0.04)
+		return float2(0.0, 0.0);
+	float fr = floor(lt * 600.0);
+	return (float2(rnd(fr, salt), rnd(fr, salt + 1.0)) - 0.5) * amp * (1.0 - lt / 0.04);
+}
+
+float4 PSHeavy(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float ov = sat1(prog / 0.04) * sat1((1.0 - prog) / 0.1);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		// ---- blade
+		float2 sh = hvShake(0.08, 14.0 * u, 3.0) + hvShake(0.22, 14.0 * u, 5.0) + hvShake(0.36, 18.0 * u, 7.0);
+		float2 p = px + sh;
+		float4 c0 = hvCut(0.0), c1 = hvCut(1.0), c2 = hvCut(2.0);
+		float2 d0 = float2(cos(c0.z), sin(c0.z)), d1 = float2(cos(c1.z), sin(c1.z)), d2 = float2(cos(c2.z), sin(c2.z));
+		float s0 = 14.0 * u * snapE(sat1((prog - c0.w - 0.01) / 0.06), 1.4);
+		float s1 = 14.0 * u * snapE(sat1((prog - c1.w - 0.01) / 0.06), 1.4);
+		float s2 = 14.0 * u * snapE(sat1((prog - c2.w - 0.01) / 0.06), 1.4);
+		float behindK = win(prog, 0.46, 0.62);
+		col = lerp(float4(col_g.rgb, 1.0), sampB(uv), behindK);
+		bool found = false;
+		for (int r = 0; r < 8; r++) {
+			if (found)
+				continue;
+			float fr = (float)r;
+			float b0 = fmod(fr, 2.0) > 0.5 ? 1.0 : -1.0;
+			float b1 = fmod(floor(fr / 2.0), 2.0) > 0.5 ? 1.0 : -1.0;
+			float b2 = floor(fr / 4.0) > 0.5 ? 1.0 : -1.0;
+			float dl = rnd(fr, 21.0) * 0.14;
+			float fp = sat1((prog - 0.5 - dl) / 0.36);
+			float2 off = d0 * s0 * b0 + d1 * s1 * b1 + d2 * s2 * b2;
+			off += float2((rnd(fr, 22.0) - 0.5) * 0.15 * W * fp, inCubic(fp) * 1.25 * H);
+			float2 q = p - off;
+			float e0 = dot(q - c0.xy, float2(-d0.y, d0.x));
+			float e1 = dot(q - c1.xy, float2(-d1.y, d1.x));
+			float e2 = dot(q - c2.xy, float2(-d2.y, d2.x));
+			bool m0 = (e0 >= 0.0) == (b0 > 0.0);
+			bool m1 = (e1 >= 0.0) == (b1 > 0.0);
+			bool m2 = (e2 >= 0.0) == (b2 > 0.0);
+			if (m0 && m1 && m2 && q.x >= 0.0 && q.y >= 0.0 && q.x <= W && q.y <= H) {
+				col = groundOver(sampA(q / res), 0.25 * win(prog, 0.0, 0.3));
+				found = true;
+			}
+		}
+		// blades: a hot line drawn across fast, then a hairline scar until the drop
+		float scar = 1.0 - win(prog, 0.5, 0.56);
+		for (int k = 0; k < 3; k++) {
+			float4 ck = hvCut((float)k);
+			float2 dk = float2(cos(ck.z), sin(ck.z));
+			float lt = prog - ck.w;
+			if (lt > 0.0) {
+				float along = dot(p - ck.xy, dk);
+				float perp = abs(dot(p - ck.xy, float2(-dk.y, dk.x)));
+				float drawn = along < -2000.0 * u + 4000.0 * u * sat1(lt / 0.025) ? 1.0 : 0.0;
+				float hot = 1.0 - win(lt, 0.03, 0.08);
+				col.rgb = lerp(col.rgb, col_a.rgb, drawn * hot * (strokeAA(perp, 2.0 * u) + 0.3 * strokeAA(perp, 7.0 * u)));
+				col.rgb = lerp(col.rgb, col_i.rgb, drawn * (1.0 - hot) * 0.5 * scar * strokeAA(perp, 0.75 * u));
+			}
+		}
+	} else if (opt.x < 1.5) {
+		// ---- crush: B is a slab; four hits push it down onto A
+		float y = 0.0, press = 0.0;
+		float2 sh = float2(0.0, 0.0);
+		for (int i = 0; i < 4; i++) {
+			float fi = (float)i;
+			float t = 0.06 + fi * 0.2;
+			float k = snapE(sat1((prog - t) / 0.1), 1.8);
+			y += (fi < 0.5 ? 0.16 : (fi < 1.5 ? 0.18 : (fi < 2.5 ? 0.20 : 0.48))) * k;
+			float hit = prog >= t ? 1.0 - snapE(sat1((prog - t) / 0.14), 1.6) : 0.0;
+			press = max(press, hit);
+			sh += hvShake(t + 0.03, (8.0 + 6.0 * fi) * u, 9.0 + fi * 2.0);
+		}
+		float yp = y * H;
+		float2 p = px + sh;
+		float sx = 1.0 + 0.03 * press;
+		float ah = max(H - yp, 0.001);
+		float2 qa = float2(W * 0.5 + (p.x - W * 0.5) / sx, (p.y - yp) / ah * H);
+		float4 a = groundOver(sampA(qa / res), 0.55 * y);
+		// shadow of the slab on what is left of A
+		a.rgb *= 1.0 - 0.5 * ov * exp(-max(p.y - yp, 0.0) / (50.0 * u));
+		float4 b = sampB(float2(p.x, p.y + (H - min(yp, H))) / res);
+		col = lerp(a, b, yp > 0.0 ? insideAA(p.y - yp) : 0.0);
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * (yp > 0.0 ? strokeAA(p.y - yp, 3.0 * u) : 0.0));
+	} else {
+		// ---- feedback: echoes grow toward the camera; the core switches under them
+		float2 c = res * 0.5;
+		bool isB = prog >= 0.5;
+		float zb = lerp(1.35, 1.0, snapE(win(prog, 0.5, 0.78), 1.4));
+		float zoom = isB ? zb : 1.0;
+		float4 core = isB ? sampB((c + (px - c) / zoom) / res) : sampA(uv);
+		col = core;
+		float env = pow(bell(), 1.6);
+		for (int k = 0; k < 4; k++) {
+			float ph = frac(prog * 3.0 + (float)k * 0.25);
+			float s = (1.0 + (1.0 - pow(1.0 - ph, 3.0)) * 2.4) * zoom;
+			float2 q = (c + (px - c) / s) / res;
+			float4 e = isB ? sampB(q) : sampA(q);
+			float l = lumv(e.rgb);
+			float3 tint = lerp(col_a.rgb, col_g.rgb, ph) * (0.4 + 1.2 * l);
+			float al = sat1(ph / 0.08) * (1.0 - ph) * 0.45 * env;
+			col.rgb = lerp(col.rgb, tint, al);
+		}
+		// a short dip into the ground at the switch
+		float dip = 1.0 - sat1(abs(prog - 0.5) / 0.035);
+		col.rgb = lerp(col.rgb, col_g.rgb, 0.6 * dip);
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSHeavy(v_in);
+	}
+}

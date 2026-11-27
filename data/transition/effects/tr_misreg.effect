@@ -1,0 +1,71 @@
+// MISREGISTRATION (short_edit_b layouts-beat.js MOTION 'misreg'):
+// the print slips out of register on every beat (snap to a new offset), the
+// hard cut to scene B lands on the third beat, and the plates step back into
+// register. Offsets per beat: (22,-14) (-18,10) | cut | (12,20) (0,0).
+// opt.x = plate (0 accent overprint: a second plate in the accent, offset,
+//                1 RGB: the colour plates slip apart,
+//                2 block: the picture sits in a box with an accent block behind it)
+#include "tr_common.effect"
+
+float2 mrOff(float i)
+{
+	if (i < 0.5) return float2(0.0, 0.0);
+	if (i < 1.5) return float2(22.0, -14.0);
+	if (i < 2.5) return float2(-18.0, 10.0);
+	if (i < 3.5) return float2(12.0, 20.0);
+	return float2(0.0, 0.0);
+}
+
+float4 mrPic(float2 p, bool useB)
+{
+	return useB ? sampB(p / res) : sampA(p / res);
+}
+
+float4 PSMisreg(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float var = opt.x;
+
+	float n = 4.0;
+	float seg = win(prog, 0.05, 0.95) * n;
+	float i = min(floor(seg), n);
+	float lk = sat1((seg - i) / 0.6);
+	float g = sat1(bell() * 3.0);
+	float2 off = lerp(mrOff(i), mrOff(i + 1.0), snapE(lk, 1.25)) * 2.0 * u * g;
+	bool useB = prog >= 0.5;
+
+	float4 col;
+	if (var < 0.5) {
+		col = mrPic(px, useB);
+		float4 o = mrPic(px - off, useB);
+		float ink = 1.0 - sat1(sqrt(max(lumv(o.rgb), 0.0)) * 1.2);
+		col.rgb *= lerp(float3(1.0, 1.0, 1.0), col_a.rgb, ink * g * 0.9);
+	} else if (var < 1.5) {
+		float4 cm = mrPic(px, useB);
+		float r = mrPic(px - off, useB).r;
+		float b = mrPic(px + off, useB).b;
+		col = float4(r, cm.g, b, cm.a);
+	} else {
+		// box inset while running, accent block offset behind it
+		float sh = min(snapE(win(prog, 0.0, 0.14), 1.2), 1.0 - snapE(win(prog, 0.86, 1.0), 1.0));
+		float2 hs = res * 0.5 - float2(110.0, 90.0) * u * sh;
+		float2 c = res * 0.5;
+		float db = sdBox(px, c, hs);
+		col = groundOver(mrPic(px, useB), sh);
+		col.rgb = lerp(col.rgb, col_a.rgb, sh * insideAA(sdBox(px, c + off * 1.6, hs)));
+		float4 inner = mrPic(c + (px - c) / lerp(1.0, 0.92, sh), useB);
+		col = lerp(col, inner, insideAA(db));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMisreg(v_in);
+	}
+}

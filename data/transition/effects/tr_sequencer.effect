@@ -1,0 +1,61 @@
+// STEP SEQUENCER (short_edit_b layouts-beat.js MOTION 'sequencer'):
+// the frame becomes a 4x4 step grid (sixteen steps = four bars of beats). The
+// playing step lights up in the accent with a pop, and every step that has
+// played shows scene B; steps still to come are scene A, dimmed.
+// opt.x = order (0 rows, 1 snake: alternate rows reversed, 2 columns)
+#include "tr_common.effect"
+
+float4 PSSequencer(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+
+	float sp = min(snapE(win(prog, 0.0, 0.07), 1.2), 1.0 - snapE(win(prog, 0.93, 1.0), 1.0));
+	float gap = 12.0 * u * sp, mg = 36.0 * u * sp;
+	float cw = (res.x - 2.0 * mg - 3.0 * gap) / 4.0;
+	float ch = (res.y - 2.0 * mg - 3.0 * gap) / 4.0;
+	float cx = clamp(floor((px.x - mg) / (cw + gap)), 0.0, 3.0);
+	float cy = clamp(floor((px.y - mg) / (ch + gap)), 0.0, 3.0);
+	float2 c0 = float2(mg + cx * (cw + gap), mg + cy * (ch + gap));
+	float2 cc = c0 + float2(cw, ch) * 0.5;
+	float d = sdBox(px, cc, float2(cw, ch) * 0.5);
+
+	float k;
+	if (opt.x < 0.5)
+		k = cy * 4.0 + cx;
+	else if (opt.x < 1.5)
+		k = cy * 4.0 + (fmod(cy, 2.0) > 0.5 ? 3.0 - cx : cx);
+	else
+		k = cx * 4.0 + cy;
+
+	// sixteen steps in 0.07 .. 0.9
+	float stepT = 0.83 / 16.0;
+	float tk = 0.07 + k * stepT;
+	bool played = prog >= tk;
+	float lk = sat1((prog - tk) / (stepT * 2.0));
+
+	float4 col;
+	if (d > 0.0) {
+		col = groundOver(prog < 0.5 ? sampA(uv) : sampB(uv), sp);
+	} else if (played) {
+		col = sampB(uv);
+		// the accent step: pops open from its centre line, then lets B through
+		float pop = snapE(sat1(lk / 0.35), 1.8);
+		float fade = 1.0 - win(lk, 0.35, 1.0);
+		if (abs(px.y - cc.y) <= ch * 0.5 * pop)
+			col.rgb = lerp(col.rgb, col_a.rgb, fade);
+	} else {
+		col = groundOver(sampA(uv), 0.45 * sp);
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSequencer(v_in);
+	}
+}

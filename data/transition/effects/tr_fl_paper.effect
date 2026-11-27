@@ -1,0 +1,115 @@
+// FLAT PAPER (short_edit_b layouts-flat.js FAM.paper 映像の紙片, landscape):
+// scene A is torn into irregular pieces (cut-out film that carries its own
+// part of the picture). The pieces shuffle into a collage with drop shadows and
+// paper edges, turn over one after another (scene B is printed on their back)
+// while they reshuffle, then click back together into the whole of scene B.
+// opt.x = pieces (0: 4x3, 1: 3x2, 2: 5x3)
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+/* torn-grid vertex (q, r): interior vertices jitter, frame-edge vertices stay put */
+float2 vtx(float q, float r, float cols, float rows)
+{
+	bool onEdge = r < 0.5 || r > rows - 0.5 || q < 0.5 || q > cols - 0.5;
+	float2 j = float2(0.0, 0.0);
+	if (!onEdge)
+		j = (float2(rnd(r * 13.0 + q, 1.0), rnd(r * 13.0 + q, 2.0)) - 0.5) * 0.5;
+	return float2((q + j.x) / cols, (r + j.y) / rows) * res;
+}
+
+/* signed distance to edge a->b, positive on the inside of a clockwise (y-down) quad */
+float edgeD(float2 p, float2 a, float2 b)
+{
+	float2 e = b - a;
+	return (e.x * (p.y - a.y) - e.y * (p.x - a.x)) / max(length(e), 0.001);
+}
+
+float quadD(float2 p, float2 a, float2 b, float2 c, float2 d)
+{
+	return min(min(edgeD(p, a, b), edgeD(p, b, c)), min(edgeD(p, c, d), edgeD(p, d, a)));
+}
+
+float4 PSFlPaper(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float cols = opt.x < 0.5 ? 4.0 : (opt.x < 1.5 ? 3.0 : 5.0);
+	float rows = opt.x < 0.5 ? 3.0 : (opt.x < 1.5 ? 2.0 : 3.0);
+	float N = cols * rows;
+	float amp = 0.05 * res.x;
+	float m = win(prog, 0.0, 0.06) * (1.0 - win(prog, 0.94, 1.0));
+	float2 shOff = float2(10.0, 14.0) * u;
+	float sw = 3.0 * u * bell();
+
+	float shadow = 0.0;
+	float bestK = -1.0, bestD = 0.0, bestF = 0.0;
+	float2 bestH = px;
+	for (int kk = 0; kk < 15; kk++) {
+		float k = (float)kk;
+		if (k > N - 0.5)
+			break;
+		float q = fmod(k, cols), r = floor(k / cols);
+		float2 a = vtx(q, r, cols, rows), b = vtx(q + 1.0, r, cols, rows);
+		float2 c = vtx(q + 1.0, r + 1.0, cols, rows), d = vtx(q, r + 1.0, cols, rows);
+		float2 cen = (a + b + c + d) * 0.25;
+
+		// scatter -> reshuffle (with the turn-over) -> back home
+		float st = (N > 1.5 ? k / (N - 1.0) : 0.0) * 0.06;
+		float k1 = snapE(win(prog, 0.02 + st, 0.30 + st), 1.2);
+		float k2 = snapE(win(prog, 0.36 + st, 0.56 + st), 1.2);
+		float k3 = snapE(win(prog, 0.66 + st, 0.92 + st), 1.2);
+		float3 o1 = float3((rnd(k, 3.0) - 0.5) * 2.0 * amp, (rnd(k, 4.0) - 0.5) * 2.4 * amp, (rnd(k, 5.0) - 0.5) * 0.32);
+		float3 o2 = float3((rnd(k, 6.0) - 0.5) * 2.0 * amp, (rnd(k, 7.0) - 0.5) * 2.4 * amp, (rnd(k, 8.0) - 0.5) * 0.32);
+		float3 o = lerp(lerp(lerp(float3(0.0, 0.0, 0.0), o1, k1), o2, k2), float3(0.0, 0.0, 0.0), k3);
+		float f = win(prog, 0.38 + st, 0.54 + st);
+		float sx = max(abs(cos(TR_PI * f)), 0.03);
+
+		// inverse transform: screen -> home position of this piece
+		float2 h = rot2(px - cen - o.xy, -o.z);
+		h.x /= sx;
+		h += cen;
+		float dq = quadD(h, a, b, c, d);
+		float2 hs = rot2(px - shOff - cen - o.xy, -o.z);
+		hs.x /= sx;
+		hs += cen;
+		shadow = max(shadow, sat1(quadD(hs, a, b, c, d) / u + 0.5));
+		// later pieces lie on top; a later piece's antialiased fringe does not
+		// override an earlier piece that fully covers the pixel
+		if (dq > -1.0 && (dq > 0.0 || bestK < -0.5 || dq > bestD)) {
+			bestK = k;
+			bestD = dq;
+			bestF = f;
+			bestH = h;
+		}
+	}
+
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 col = lerp(under, float4(col_g.rgb, 1.0), m);
+	col.rgb *= 1.0 - 0.16 * shadow * m;
+	if (bestK > -0.5) {
+		float2 huv = bestH / res;
+		float4 pc = bestF < 0.5 ? sampA(huv) : sampB(huv);
+		pc.rgb *= 1.0 - 0.3 * (1.0 - abs(cos(TR_PI * bestF)));
+		// paper edge: every third piece in the accent
+		float3 ec = fmod(bestK, 3.0) < 0.5 ? col_a.rgb : lightOf();
+		if (sw > 0.05)
+			pc.rgb = lerp(pc.rgb, ec, (1.0 - smoothstep(sw - 0.75, sw + 0.75, bestD)) * sat1(bell() * 3.0));
+		col = lerp(col, pc, sat1(bestD + 0.5));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlPaper(v_in);
+	}
+}

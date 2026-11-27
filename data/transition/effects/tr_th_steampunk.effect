@@ -1,0 +1,174 @@
+// THEME / STEAMPUNK (short_edit_b layouts-theme-modern.js, steampunk theme: mesh / crank /
+// pressure / ratchet, landscape): the mechanism drives the frame.
+//   opt.x = 0 gear     : a solid gear ticks one escapement step per beat (with recoil) and
+//                        meshes with a smaller one; its hub is the window onto B and screws open
+//   opt.x = 1 crank    : a crank turns half a revolution; its rod drives a slider that is linked
+//                        to the window edge, so the edge sweeps with slider-crank speed
+//   opt.x = 2 pressure : B fills the frame from the bottom in four pump strokes; a gauge tube
+//                        with ticks reads the pressure, the last stroke vents to full
+//   opt.x = 3 ratchet  : scene A is hoisted notch by notch on a rack (sawtooth lower edge);
+//                        every notch is a quick step with a small recoil
+#include "tr_common.effect"
+
+float tickQ(float t, float n, float wob)
+{
+	float x = sat1(t) * n;
+	float i = floor(x);
+	if (i >= n)
+		return 1.0;
+	return (i + snapE(sat1((x - i) / 0.4), wob)) / n;
+}
+
+/* outer radius of a trapezoid-toothed gear at angle a (radians, already rotated) */
+float gearR(float a, float n, float R)
+{
+	float depth = R * min(0.14, 2.2 / n);
+	float f = frac(a / 6.2831853 * n);
+	float t = 0.0;
+	if (f < 0.14) t = 0.0;
+	else if (f < 0.26) t = (f - 0.14) / 0.12;
+	else if (f < 0.5) t = 1.0;
+	else if (f < 0.62) t = 1.0 - (f - 0.5) / 0.12;
+	return R - depth + depth * t;
+}
+
+/* signed distance to a gear body (teeth outside, round hole inside) */
+float sdGear(float2 p, float2 c, float R, float n, float rot, float hole)
+{
+	float2 d = p - c;
+	float r = length(d);
+	float a = atan2(d.y, d.x) - rot;
+	return max(r - gearR(a, n, R), hole - r);
+}
+
+float sdSeg(float2 p, float2 a, float2 b)
+{
+	float2 pa = p - a, ba = b - a;
+	float hh = sat1(dot(pa, ba) / max(dot(ba, ba), 0.0001));
+	return length(pa - ba * hh);
+}
+
+float4 PSSteam(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float ov = sat1(prog / 0.04) * sat1((1.0 - prog) / 0.08);
+	float4 a = groundOver(sampA(uv), 0.6 * win(prog, 0.0, 0.12));
+	float4 col = a;
+
+	if (opt.x < 0.5) {
+		// ---- gear: the hub is the window, the gear screws it open tick by tick
+		float2 c1 = float2(W * 0.42, H * 0.46);
+		float Dmax = length(max(c1, res - c1)) + 4.0 * u;
+		float e0 = snapE(win(prog, 0.0, 0.12), 1.2);
+		float q = tickQ(win(prog, 0.08, 0.9), 6.0, 2.2);
+		float R0 = 0.30 * H;
+		float R1 = lerp(R0 * e0, Dmax / 0.62 + 40.0 * u, q);
+		float hole1 = R1 * lerp(0.30, 0.62, sat1(q * 2.5));
+		float n1 = 30.0, n2 = 14.0;
+		float rot1 = (q * 6.0 * 2.0 + e0 * 0.5) * 6.2831853 / n1;
+		float R2 = R1 * 0.49;
+		float2 c2 = c1 + (R1 + R2 - R1 * 0.12) * float2(cos(0.9), sin(0.9));
+		float rot2 = -rot1 * n1 / n2 + TR_PI / n2 + 0.9 * (1.0 + n1 / n2);
+		float g2 = sdGear(px, c2, R2, n2, rot2, R2 * 0.18);
+		float g1 = sdGear(px, c1, R1, n1, rot1, hole1);
+		float live = sat1(R1 - 0.5);
+		col.rgb = lerp(col.rgb, col_i.rgb, live * insideAA(g2));
+		col.rgb = lerp(col.rgb, col_a.rgb, live * insideAA(g1));
+		// a darker rim ring inside the gear body
+		float r1 = length(px - c1);
+		col.rgb = lerp(col.rgb, col_g.rgb, 0.35 * live * strokeAA(r1 - R1 * 0.78, 2.0 * u) * insideAA(g1));
+		float zoom = lerp(1.06, 1.0, q);
+		float4 b = sampB((c1 + (px - c1) / zoom) / res);
+		col = lerp(col, b, live * insideAA(r1 - hole1));
+		col.rgb = lerp(col.rgb, col_i.rgb, ov * live * strokeAA(r1 - hole1, 1.5 * u));
+	} else if (opt.x < 1.5) {
+		// ---- crank: half a turn drives the slider, the slider drives the window edge
+		float e = smoothstep(0.03, 0.92, prog);
+		float th = TR_PI * (1.0 - e);
+		float cr = 70.0 * u, L = 200.0 * u;
+		float2 C = float2(150.0 * u, H - 150.0 * u);
+		float2 pin = C + cr * float2(cos(th), -sin(th));
+		float sx = C.x + cr * cos(th) + sqrt(max(L * L - cr * cr * sin(th) * sin(th), 0.0));
+		float nn = (sx - (C.x + L - cr)) / (2.0 * cr);
+		float ex = lerp(-30.0 * u, W + 30.0 * u, nn);
+		col = lerp(a, sampB(uv), insideAA(px.x - ex));
+		// the edge, the long link arm along the rail, rails, slider, rod, crank
+		float m = 0.0;
+		m = max(m, strokeAA(px.x - ex, 2.0 * u));
+		float2 sl = float2(sx, C.y);
+		m = max(m, (px.x > min(sx, ex) && px.x < max(sx, ex)) ? strokeAA(px.y - C.y, 2.0 * u) : 0.0);
+		m = max(m, strokeAA(px.y - (C.y - 24.0 * u), 0.6 * u) * (px.x > C.x ? 1.0 : 0.0));
+		m = max(m, strokeAA(px.y - (C.y + 24.0 * u), 0.6 * u) * (px.x > C.x ? 1.0 : 0.0));
+		m = max(m, insideAA(sdBox(px, sl, float2(30.0, 18.0) * u)));
+		m = max(m, strokeAA(sdSeg(px, pin, sl), 3.0 * u));
+		m = max(m, strokeAA(sdSeg(px, C, pin), 6.0 * u));
+		m = max(m, strokeAA(length(px - C) - (cr + 26.0 * u), 1.0 * u));
+		m = max(m, insideAA(length(px - C) - 12.0 * u));
+		col.rgb = lerp(col.rgb, col_i.rgb, ov * m);
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * insideAA(length(px - pin) - 9.0 * u));
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * insideAA(length(px - float2(ex, C.y)) - 7.0 * u));
+	} else if (opt.x < 2.5) {
+		// ---- pressure: four pump strokes raise B, the gauge reads it
+		float Lv = 0.0, act = 0.0;
+		for (int i = 0; i < 4; i++) {
+			float fi = (float)i;
+			float k = snapE(sat1((prog - 0.05 - fi * 0.2) / 0.12), 1.6);
+			Lv += (i < 3 ? 0.24 : 0.30) * k;
+			act = max(act, k * (1.0 - k) * 4.0);
+		}
+		float ys = H * (1.0 - Lv) + 10.0 * u * act * sin(px.x * 0.012 / u + prog * 40.0);
+		col = lerp(a, sampB(uv), Lv > 0.0 ? insideAA(ys - px.y) : 0.0);
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * (Lv > 0.0 ? strokeAA(px.y - ys, 1.5 * u) : 0.0));
+		// gauge tube on the right
+		float2 tc = float2(W - 120.0 * u, H * 0.5);
+		float2 ths = float2(30.0 * u, H * 0.5 - 110.0 * u);
+		float tub = sdBox(px, tc, ths - 30.0 * u) - 30.0 * u;
+		col.rgb = lerp(col.rgb, col_g.rgb, 0.9 * ov * insideAA(tub));
+		float tl = sat1(Lv);
+		float lev = tc.y + ths.y - 2.0 * ths.y * tl;
+		float fillT = insideAA(tub + 6.0 * u) * insideAA(lev - px.y);
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * fillT);
+		col.rgb = lerp(col.rgb, col_i.rgb, ov * strokeAA(tub, 1.0 * u));
+		float ty = (tc.y + ths.y - px.y) / (2.0 * ths.y) * 10.0;
+		float tk = floor(ty + 0.5);
+		float tlen = (fmod(tk, 5.0) < 0.5 ? 34.0 : 18.0) * u;
+		float onT = (tk >= 0.0 && tk <= 10.0 && px.x < tc.x - 40.0 * u && px.x > tc.x - 40.0 * u - tlen) ? 1.0 : 0.0;
+		float tickD = abs(ty - tk) * 2.0 * ths.y / 10.0;
+		col.rgb = lerp(col.rgb, col_i.rgb, ov * onT * strokeAA(tickD, 0.8 * u));
+	} else {
+		// ---- ratchet hoist: A climbs notch by notch, its lower edge is the rack
+		float s = tickQ(win(prog, 0.04, 0.9), 5.0, 2.4);
+		float T = 22.0 * u * ov;
+		float per = 60.0 * u;
+		float shift = s * (H + T + 6.0 * u);
+		float yb = H + 1.0 - shift - T * frac(px.x / per);
+		float4 aa = groundOver(sampA(float2(uv.x, (px.y + shift) / H)), 0.6 * win(prog, 0.0, 0.12));
+		float inA = insideAA(px.y - yb);
+		float4 b = sampB(uv);
+		// shadow of the panel on B, just below the rack
+		b.rgb *= 1.0 - 0.45 * ov * exp(-max(px.y - yb, 0.0) / (40.0 * u));
+		col = lerp(b, aa, inA);
+		col.rgb = lerp(col.rgb, col_i.rgb, ov * strokeAA(px.y - yb, 1.5 * u));
+		// notch counter at the right: five marks, filled up to the current notch
+		for (int j = 0; j < 5; j++) {
+			float fj = (float)j;
+			float2 nc = float2(W - 50.0 * u, H * 0.5 + (2.0 - fj) * 34.0 * u);
+			float lit = s * 5.0 > fj + 0.5 ? 1.0 : 0.0;
+			float nd = sdBox(px, nc, float2(14.0, 9.0) * u);
+			col.rgb = lerp(col.rgb, lerp(col_i.rgb, col_a.rgb, lit), ov * max(strokeAA(nd, 0.8 * u), lit * insideAA(nd)));
+		}
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSteam(v_in);
+	}
+}

@@ -1,0 +1,101 @@
+// TILE TESSELLATION (short_edit_b layouts-tile.js triField() 三角タイル / chevrons() シェブロン行進):
+// triangles: the frame is a field of video triangles (windows onto the fixed
+// picture); the rows slide half a tile per beat in alternating directions, and
+// as they travel every triangle pinches and re-opens as scene B, in random
+// order; a third of them print in two inks while it runs.
+// chevrons: chevron bands of picture march up one row per beat; the bands
+// that enter from below carry scene B, so a stepped chevron front climbs the
+// frame; alternate bands print in two inks while it runs.
+// opt.x = 0 triangles, 1 chevrons; opt.y = rows
+#include "tr_common.effect"
+
+/* iq equilateral triangle, half side r, centroid at the origin, apex at +y */
+float sdEqTri(float2 p, float r)
+{
+	float k = 1.7320508;
+	p.x = abs(p.x) - r;
+	p.y = p.y + r / k;
+	if (p.x + k * p.y > 0.0)
+		p = float2(p.x - k * p.y, -k * p.x - p.y) * 0.5;
+	p.x -= clamp(p.x, -2.0 * r, 0.0);
+	return -length(p) * sign(p.y);
+}
+
+float4 PSTlTess(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float rows = clamp(opt.y, 3.0, 12.0);
+	float m = win(prog, 0.0, 0.06) * (1.0 - win(prog, 0.94, 1.0));
+	float4 cA = sampA(uv);
+	float4 cB = sampB(uv);
+	float4 under = prog < 0.5 ? cA : cB;
+	float4 bg = lerp(under, float4(col_g.rgb, 1.0), m);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		float th = res.y / rows;
+		float tw = th / 0.866025;
+		float r = floor(px.y / th);
+		float dir = fmod(abs(r), 2.0) > 0.5 ? 1.0 : -1.0;
+		float stp = 0.0;
+		for (int b = 0; b < 4; b++)
+			stp += snapE(win(prog, 0.12 + 0.2 * (float)b, 0.28 + 0.2 * (float)b), 1.3);
+		float xm = px.x - stp * tw * 0.5 * dir;
+		float qf = floor(xm / (tw * 0.5));
+		float gap = 6.0 * u * m;
+
+		float best = 1e9, bestQ = 0.0;
+		bool bestIsB = false;
+		for (int c = 0; c < 2; c++) {
+			float q = qf - (float)c;
+			bool up = fmod(abs(q + r), 2.0) < 0.5;
+			float2 cen = float2(q * tw * 0.5 + tw * 0.5, r * th + (up ? 2.0 * th / 3.0 : th / 3.0));
+			float2 lp = float2(xm, px.y) - cen;
+			if (up)
+				lp.y = -lp.y;
+			// the triangle pinches and re-opens with the next scene
+			float ts = 0.14 + 0.72 * rnd(q * 7.0 + r * 131.0, 61.0);
+			float sc = 1.0 - 0.85 * sat1(1.0 - abs(prog - ts) / 0.05);
+			float d = sdEqTri(lp / sc, tw * 0.5) * sc + gap * 0.5;
+			if (d < best) {
+				best = d;
+				bestQ = q;
+				bestIsB = prog > ts;
+			}
+		}
+		float4 tc = bestIsB ? cB : cA;
+		if (rnd(bestQ * 7.0 + r * 131.0 + 500.0, 62.0) < 0.35)
+			tc.rgb = lerp(tc.rgb, duo(tc.rgb), 0.7 * bell());
+		col = lerp(bg, tc, insideAA(best));
+	} else {
+		float rh = res.y / rows;
+		float amp = 0.73 * rh, wper = 1.44 * rh;
+		float zig = amp * (1.0 - abs(frac(px.x / wper) * 2.0 - 1.0));
+		float yv = px.y + zig;
+		float J0 = ceil((res.y + amp) / rh);
+		float Nst = J0 + 1.0;
+		float x = Nst * win(prog, 0.04, 0.94);
+		float stp = floor(x) + snapE(sat1(frac(x) / 0.7), 1.4);
+		float yy = yv + stp * rh;
+		float j = floor(yy / rh);
+		float local = yy - j * rh;
+		float gap = 18.0 * u * m;
+		float d = (local - (rh - gap)) * 0.7;
+		float4 tc = j > J0 + 0.5 ? cB : cA;
+		if (fmod(abs(j), 2.0) > 0.5)
+			tc.rgb = lerp(tc.rgb, duo(tc.rgb), 0.6 * bell());
+		col = gap > 0.01 ? lerp(bg, tc, insideAA(d)) : tc;
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlTess(v_in);
+	}
+}

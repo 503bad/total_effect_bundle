@@ -1,0 +1,68 @@
+// ASPECT BEAT (short_edit_b layouts-beat.js BIG 'aspect', landscape ratios):
+// ground bars step the picture through cinema ratios on the beat -
+// 16:9 -> 2:1 -> 2.39:1 -> 3:1, the hard cut to scene B lands inside the
+// 3:1 slit, then B opens back out 2.39:1-ish -> 16:9. An accent rule marks the bar.
+// opt.x = bars (0 letterbox: top and bottom, 1 pillarbox: left and right)
+#include "tr_common.effect"
+
+/* picture size along the bar axis (fraction of the frame) */
+float asStop(float i)
+{
+	if (i < 0.5) return 1.0;
+	if (i < 1.5) return 0.889;
+	if (i < 2.5) return 0.744;
+	if (i < 3.5) return 0.593;
+	if (i < 4.5) return 0.8;
+	return 1.0;
+}
+
+float4 PSAspect(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool pillar = opt.x > 0.5;
+	float span = pillar ? res.x : res.y;
+	float along = pillar ? px.x : px.y;
+	float across = pillar ? px.y : px.x;
+	float acrossLen = pillar ? res.y : res.x;
+
+	float n = 5.0;
+	float seg = win(prog, 0.04, 0.92) * n;
+	float i = min(floor(seg), n);
+	float lk = sat1((seg - i) / 0.7);
+	float hs = lerp(asStop(i), asStop(i + 1.0), snapE(lk, 1.25));
+	bool useB = i >= 3.0;
+
+	float z = 1.0 + 0.04 * bell();
+	float2 c = res * 0.5;
+	float2 src = (c + (px - c) / z) / res;
+	float4 col = useB ? sampB(src) : sampA(src);
+
+	float bh = span * sat1(1.0 - hs) * 0.5;
+	float dEdge = abs(along - span * 0.5) - (span * 0.5 - bh); // > 0 in a bar
+	if (bh > 0.0)
+		col.rgb = lerp(col.rgb, col_g.rgb, 1.0 - smoothstep(-0.75, 0.75, -dEdge));
+	// accent rule inside the far bar
+	float g = sat1(bell() * 4.0);
+	if (bh > 30.0 * u) {
+		float ry = span - bh + 20.0 * u;
+		float m0 = 60.0 * u;
+		if (along >= ry && along <= ry + 3.0 * u && across >= m0 && across <= m0 + 60.0 * u)
+			col.rgb = lerp(col.rgb, col_a.rgb, g);
+		// ink ticks along the near bar edge
+		float te = bh - 14.0 * u;
+		if (along <= te && along >= te - 8.0 * u && fmod(across, 27.0 * u) < 1.5 * u && across < acrossLen)
+			col.rgb = lerp(col.rgb, col_i.rgb, 0.5 * g);
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSAspect(v_in);
+	}
+}

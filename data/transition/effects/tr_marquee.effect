@@ -1,0 +1,85 @@
+// STEPPED MARQUEE (short_edit_b layouts-beat.js MOTION 'marquee' + 'column' drawL
+// + BIG 'edge-title'): rows of the picture run like marquee tape that moves
+// only on the beat - one notch per beat with a snap and a short echo trail -
+// scene A on the tape followed by scene B, rows in opposite directions.
+// opt.x = layout (0 rows: three rows, opposite directions;
+//                 1 column: a header band stepping letter by letter over the
+//                   picture band, accent centre marker;
+//                 2 edge: the whole frame steps left, bleeding off the edge)
+#include "tr_common.effect"
+
+float4 mqTape(float x, float y, float o, float dir, float gap)
+{
+	float W = res.x;
+	float xa = x - o;
+	if (xa >= 0.0 && xa < W)
+		return sampA(float2(xa, y) / res);
+	float xb = xa + dir * (W + gap);
+	if (xb >= 0.0 && xb < W)
+		return sampB(float2(xb, y) / res);
+	return float4(col_g.rgb, 1.0);
+}
+
+float4 PSMarquee(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float var = opt.x;
+	float yn = uv.y;
+
+	// band under the pixel: direction, notches, delay, top/bottom edge
+	float dir = -1.0, notches = 5.0, delay = 0.0, b0 = 0.0, b1 = 1.0;
+	if (var < 0.5) {
+		notches = 4.0;
+		if (yn < 0.37) {
+			dir = 1.0; b1 = 0.37;
+		} else if (yn < 0.77) {
+			dir = -1.0; delay = 0.06; b0 = 0.37; b1 = 0.77;
+		} else {
+			dir = 1.0; delay = 0.12; b0 = 0.77;
+		}
+	} else if (var < 1.5) {
+		if (yn < 0.34) {
+			notches = 8.0; b1 = 0.34;
+		} else {
+			notches = 4.0; delay = 0.1; b0 = 0.34;
+		}
+	}
+
+	float g = sat1(bell() * 4.0);
+	float gap = 40.0 * u * g;
+	float seg = win(prog, delay, delay + 0.8) * notches;
+	float i = min(floor(seg), notches);
+	float lk = sat1((seg - i) / 0.6);
+	float K = (i + snapE(lk, 1.25)) / notches;
+	float v = i < notches - 0.5 ? 1.0 - outExpo(lk) : 0.0;
+	float o = dir * K * (res.x + gap);
+
+	float4 col = mqTape(px.x, px.y, o, dir, gap);
+	if (v > 0.05 && g > 0.0) {
+		float tl = var > 1.5 ? 60.0 : 70.0;
+		for (int q = 1; q < 4; q++)
+			col = lerp(col, mqTape(px.x + dir * (float)q * v * tl * u, px.y, o, dir, gap), 0.2 * g);
+	}
+
+	// hairlines between rows, accent marker of the column
+	if (var < 1.5) {
+		float e0 = b0 > 0.0 ? abs(px.y - b0 * res.y) : 100000.0;
+		float e1 = b1 < 1.0 ? abs(px.y - b1 * res.y) : 100000.0;
+		float e = min(e0, e1);
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.35 * g * (1.0 - smoothstep(0.75 * u, 1.75 * u, e)));
+	}
+	if (var > 0.5 && var < 1.5 && yn < 0.34 && abs(px.x - res.x * 0.5) < 2.0 * u)
+		col.rgb = lerp(col.rgb, col_a.rgb, g);
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMarquee(v_in);
+	}
+}

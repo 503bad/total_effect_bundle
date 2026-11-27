@@ -1,0 +1,66 @@
+// SCAN BAND (short_edit_b layouts-beat.js BIG 'scan'):
+// a scanner band steps down the frame on the beat (snap, stretching with its
+// speed), printing what it passes over in the accent; everything it has
+// scanned is scene B, everything still ahead is scene A, slightly deepened.
+// Hairlines in the ink on both band edges.
+// opt.x = direction (0 down, 1 up, 2 across left to right)
+#include "tr_common.effect"
+
+/* top of the band (fraction of the frame) per beat */
+float sbStop(float i)
+{
+	if (i < 0.5) return -0.25;
+	if (i < 1.5) return 0.18;
+	if (i < 2.5) return 0.34;
+	if (i < 3.5) return 0.52;
+	if (i < 4.5) return 0.70;
+	return 1.02;
+}
+
+float4 PSScanBand(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float var = opt.x;
+	bool across = var > 1.5;
+	float span = across ? res.x : res.y;
+	float t = across ? px.x : (var > 0.5 ? res.y - px.y : px.y);
+
+	float n = 5.0;
+	float seg = win(prog, 0.02, 0.94) * n;
+	float i = min(floor(seg), n);
+	float lk = sat1((seg - i) / 0.68);
+	float y0 = lerp(sbStop(i), sbStop(i + 1.0), snapE(lk, 1.2)) * span;
+	float v = i < n - 0.5 ? 1.0 - outExpo(lk) : 0.0;
+	// the band stretches with its speed
+	float bh = span * 0.17 * (1.0 + v * 0.3);
+	float yTop = y0;
+	float yBot = y0 + bh;
+
+	float g = sat1(bell() * 4.0);
+	float4 col;
+	if (t < yTop) {
+		col = sampB(uv);
+	} else if (t < yBot) {
+		float4 b = sampB(uv);
+		float l = sat1(sqrt(max(lumv(b.rgb), 0.0)) * 1.2 - 0.08);
+		l = l * l * (3.0 - 2.0 * l);
+		col = float4(lerp(darkOf(), col_a.rgb, l), 1.0);
+		col = lerp(b, col, g);
+	} else {
+		col = sampA(uv);
+		col.rgb *= 1.0 - 0.25 * g;
+	}
+	col.rgb = lerp(col.rgb, col_i.rgb, g * (strokeAA(t - yTop, 0.75 * u) + strokeAA(t - yBot, 0.75 * u)));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSScanBand(v_in);
+	}
+}

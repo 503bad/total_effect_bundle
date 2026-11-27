@@ -1,0 +1,60 @@
+// TILE TICKER (short_edit_b layouts-tile.js ticker() 帯送り / 縦送り):
+// the frame becomes lanes of square picture tiles (each tile carries its own
+// fragment). The lanes tick one tile per step in alternating directions, like
+// a conveyor: scene A's tiles are pushed out at one end while scene B's tiles
+// feed in at the other, until every lane shows scene B; alternate tiles print
+// in two inks while it runs.
+// opt.x = 0 horizontal lanes, 1 vertical lanes; opt.y = number of lanes
+#include "tr_common.effect"
+
+float4 PSTlTicker(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool vert = opt.x > 0.5;
+	float lanes = clamp(opt.y, 2.0, 8.0);
+
+	float across = vert ? px.x : px.y;
+	float along = vert ? px.y : px.x;
+	float acrossLen = vert ? res.x : res.y;
+	float span = vert ? res.y : res.x;
+	float lh = acrossLen / lanes;
+	float l = clamp(floor(across / lh), 0.0, lanes - 1.0);
+	float nS = max(floor(span / lh + 0.5), 2.0);
+	float slot = span / nS;
+
+	// stepped conveyor: one slot per step, snap easing on each step
+	float dir = fmod(l, 2.0) > 0.5 ? 1.0 : -1.0;
+	float stag = 0.03 * l;
+	float x = nS * win(prog, 0.04 + stag, 0.96 - 0.03 * (lanes - 1.0) + stag);
+	float stp = floor(x) + snapE(sat1(frac(x) / 0.7), 1.3);
+	float shift = stp * slot;
+	float a = along - dir * shift;
+	bool inA = dir > 0.0 ? a >= 0.0 : a < span;
+	float as = inA ? a : (dir > 0.0 ? a + span : a - span);
+
+	float m = win(prog, 0.0, 0.06) * (1.0 - win(prog, 0.94, 1.0));
+	float gap = 16.0 * u * m;
+	float ti = floor(a / slot);
+	float la = a - ti * slot;
+	float lac = across - l * lh;
+	float d = max(abs(la - slot * 0.5) - (slot * 0.5 - gap * 0.5), abs(lac - lh * 0.5) - (lh * 0.5 - gap * 0.5));
+
+	float2 suv = vert ? float2(px.x, as) / res : float2(as, px.y) / res;
+	float4 tc = inA ? sampA(suv) : sampB(suv);
+	if (fmod(abs(ti + l), 2.0) > 0.5)
+		tc.rgb = lerp(tc.rgb, duo(tc.rgb), 0.5 * bell());
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 col = gap > 0.01 ? lerp(lerp(under, float4(col_g.rgb, 1.0), m), tc, insideAA(d)) : tc;
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlTicker(v_in);
+	}
+}

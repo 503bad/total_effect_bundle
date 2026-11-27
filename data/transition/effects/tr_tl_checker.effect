@@ -1,0 +1,91 @@
+// TILE CHECKER (short_edit_b layouts-tile.js checker() 市松ワイプ / gridBuild() グリッド組立):
+// checker: a full grid of square tiles flips over in two interleaved
+// checkerboard waves running diagonally; the tiles are windows, scene A
+// slowly pushes in while scene B arrives re-framed (zoomed) and settles.
+// build: scene A shrinks into a 3x3 block of picture tiles, the tiles turn
+// over one at a time (centre, corners, edges) to scene B, then the block opens
+// back out to the full frame.
+// opt.x = 0 checker, 1 3x3 build; opt.y = columns (checker)
+#include "tr_common.effect"
+
+/* order of the 3x3 build: tile k (row-major) flips at position orderPos(k) */
+float orderPos(float k)
+{
+	if (k < 0.5) return 1.0;
+	if (k < 1.5) return 5.0;
+	if (k < 2.5) return 3.0;
+	if (k < 3.5) return 7.0;
+	if (k < 4.5) return 0.0;
+	if (k < 5.5) return 8.0;
+	if (k < 6.5) return 4.0;
+	if (k < 7.5) return 6.0;
+	return 2.0;
+}
+
+float4 PSTlChecker(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float4 ground = float4(col_g.rgb, 1.0);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		float cols = clamp(opt.y, 3.0, 16.0);
+		float cs = res.x / cols;
+		float rows = ceil(res.y / cs);
+		float y0 = (res.y - rows * cs) * 0.5;
+		float cI = clamp(floor(px.x / cs), 0.0, cols - 1.0);
+		float rI = clamp(floor((px.y - y0) / cs), 0.0, rows - 1.0);
+		float2 hc = float2((cI + 0.5) * cs, y0 + (rI + 0.5) * cs);
+		float m = win(prog, 0.0, 0.08) * (1.0 - win(prog, 0.92, 1.0));
+		float gap = 14.0 * u * m;
+
+		float parity = fmod(cI + rI, 2.0);
+		float dly = parity * 0.2 + (cI + rI) / max(cols + rows - 2.0, 1.0) * 0.3;
+		float p = sat1((prog - 0.08 - dly) / 0.34);
+		float sx = max(abs(cos(TR_PI * p)), 0.02);
+		float d = sdBox(px, hc, float2((cs * 0.5 - gap * 0.5) * sx, cs * 0.5 - gap * 0.5));
+
+		float zA = lerp(1.0, 1.1, win(prog, 0.0, 0.6));
+		float zB = lerp(1.22, 1.0, snapE(win(prog, 0.4, 1.0), 1.0));
+		float4 tc = p < 0.5 ? sampA(0.5 + (uv - 0.5) / zA) : sampB(0.5 + (uv - 0.5) / zB);
+		tc.rgb *= 1.0 - 0.3 * (1.0 - sx);
+		float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+		col = lerp(lerp(under, ground, m), tc, insideAA(d));
+	} else {
+		float kS = snapE(win(prog, 0.02, 0.18), 1.2);
+		float kE = snapE(win(prog, 0.74, 0.98), 1.0);
+		float sc = lerp(lerp(1.0, 0.74, kS), 1.0, kE);
+		float mb = sat1(kS) * (1.0 - sat1(kE));
+		float2 C = res * 0.5;
+		float2 b = (px - C) / sc + C; // picture coordinates inside the block
+		float gapP = 14.0 * u * mb / sc;
+		float2 ts = res / 3.0;
+		float2 t = clamp(floor(b / ts), 0.0, 2.0);
+		float2 tc0 = (t + 0.5) * ts;
+		float2 lt = b - tc0;
+		float pos = orderPos(t.y * 3.0 + t.x);
+		float lin = sat1((prog - 0.22 - pos * 0.045) / 0.12);
+		float sx = max(abs(cos(TR_PI * lin)), 0.02);
+		float d = sdBox(lt, float2(0.0, 0.0), float2((ts.x * 0.5 - gapP * 0.5) * sx, ts.y * 0.5 - gapP * 0.5)) * sc;
+		float2 suv = (tc0 + float2(lt.x / sx, lt.y)) / res;
+		float4 tcol = lin < 0.5 ? sampA(suv) : sampB(suv);
+		tcol.rgb *= 1.0 - 0.3 * (1.0 - sx);
+		float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+		col = lerp(lerp(under, ground, mb), tcol, insideAA(d));
+		// accent dot by the block corner
+		float2 ad = C + float2(res.x * 0.5 * sc + 26.0 * u, -res.y * 0.5 * sc);
+		col.rgb = lerp(col.rgb, col_a.rgb, mb * insideAA(length(px - ad) - 9.0 * u));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlChecker(v_in);
+	}
+}

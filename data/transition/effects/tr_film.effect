@@ -1,0 +1,272 @@
+// FILM (short_edit_b layouts-film.js): a projected reel changing its
+// transport. Gate weave, flicker, the frame line and the dark gate edges with
+// sprocket holes run only while it changes; prog 0 / 1 are the plain scenes.
+//
+//   opt.y = transport
+//     0 ROLL    the reel spins: the strip races FILM_TURNS frames through the
+//               gate (A, then B frames), then the next scene lands (overshoot)
+//     1 FREEZE  the picture freezes on a flash and goes sepia, holds, then one
+//               quick frame slip lands the next scene and the colour comes back
+//     2 FF      fast-forward: vertical smear, racing sprockets and scratches,
+//               frames of the two scenes flicker past until the next one wins
+//     3 STEP    frame-by-frame: each frame is held for a beat and then pulled
+//               down one notch; the steps cross into the next scene
+//   opt.x = direction (0 up, 1 down) for ROLL / FREEZE / FF
+//
+// FREEZE and STEP show a frame held on the CPU side (teb-transition.c copies
+// the scene into tex_hold at the hold points; film_info.x = 0 if none).
+#include "tr_common.effect"
+
+uniform texture2d tex_hold;
+uniform float4 film_info; // x hold valid, y held frame is scene B, z step length, w current step is scene B
+
+#define FILM_TURNS 5.0 /* frames the ROLL spins through */
+#define FILM_FREEZE_AT 0.14
+#define FILM_SLIP_A 0.62
+#define FILM_SLIP_B 0.78
+#define FILM_STEP_A 0.06
+#define FILM_STEP_B 0.86
+
+/* the held frame (falls back to the live scene) */
+float4 sampHold(float2 uv, bool isB)
+{
+	float4 live = isB ? sampB(uv) : sampA(uv);
+	float4 c = tex_hold.Sample(textureSampler, uv);
+	if (film_info.y > 0.5)
+		c.rgb = lerp(c.rgb, duo(c.rgb), opt.z * (1.0 - win(prog, 0.72, 1.0)));
+	return film_info.x < 0.5 ? live : c;
+}
+
+/* first frame on the strip: scene A (live) or the held frame */
+float4 firstFrame(float2 uv, bool held)
+{
+	return held ? sampHold(uv, false) : sampA(uv);
+}
+
+/* the picture rolled by o pixels along a strip of n frames: frame 0 is the
+ * first frame (A or the held frame), frame n and beyond is B; the frames in
+ * between are A for the first half and B for the second. Frames are H tall
+ * with a frame line of bar pixels between them. */
+float4 rollAt(float x, float y, float o, float bar, bool down, bool held, float n)
+{
+	float H = res.y;
+	float pitch = H + bar;
+	float sy = down ? y - o : y + o; // position on the strip relative to the first frame's top
+	float m = floor(sy / pitch);
+	float k = down ? -m : m;         // frame index along the travel
+	float within = sy - m * pitch;
+	if (within >= H)
+		return float4(0.02, 0.02, 0.02, 1.0); // the frame line
+	float2 q = float2(x, within) / res;
+	if (k <= 0.0)
+		return firstFrame(q, held);
+	if (k >= n * 0.5)
+		return sampB(q);
+	return sampA(q);
+}
+
+/* single-frame slip 0..1: accelerate out, land with a small overshoot */
+float rollE(float p)
+{
+	return p < 0.5 ? 0.5 * pow(2.0 * p, 2.6) : 0.5 + 0.5 * snapE((p - 0.5) * 2.0, 1.15);
+}
+
+/* strip travel in pixels for p = 0..1 over n frames. One frame uses rollE; a
+ * spin races up quickly, brakes hard and settles with a small bounded
+ * overshoot so it still lands exactly on frame n. */
+float rollPos(float p, float n, float pitch)
+{
+	if (n <= 1.0)
+		return rollE(p) * pitch;
+	float e = p < 0.35 ? 0.35 * pow(p / 0.35, 2.2) : 1.0 - 0.65 * pow(1.0 - (p - 0.35) / 0.65, 3.4);
+	return e * n * pitch + 0.05 * pitch * sin(3.14159265 * win(p, 0.8, 1.0));
+}
+
+/* the roll with its vertical motion blur; p = roll progress 0..1 */
+float4 rollBlur(float x, float y, float p, float b, bool down, bool held, float n)
+{
+	float u = u1080();
+	float bar = 0.07 * res.y;
+	float pitch = res.y + bar;
+	float o = rollPos(p, n, pitch);
+	float vel = abs(o - rollPos(max(p - 0.02, 0.0), n, pitch));
+	float4 col = rollAt(x, y, o, bar, down, held, n);
+	float blur = min(vel * 0.6, (n > 1.0 ? 160.0 : 40.0) * u) * b;
+	if (blur > 0.5) {
+		float4 acc = col;
+		for (int s = 1; s <= 6; s++)
+			acc += rollAt(x, y + (down ? -1.0 : 1.0) * blur * (float)s / 6.0, o, bar, down, held, n);
+		col = acc / 7.0;
+	}
+	return col;
+}
+
+/* film colour for a freeze frame: the 'color' blend of a sepia brown */
+float3 sepia(float3 c)
+{
+	float l = lumv(c);
+	float3 tone = float3(0.195, 0.102, 0.034); // #7a5a34 (linear)
+	return saturate(tone * (l / lumv(tone)));
+}
+
+/* dark gate edges with sprocket holes; o = strip travel (pixels) */
+float3 gateFx(float3 c, float2 px, float o, float b)
+{
+	float u = u1080();
+	float gate = 0.045 * res.x * b;
+	if (px.x < gate || px.x > res.x - gate) {
+		c = lerp(c, float3(0.015, 0.015, 0.015), 0.92);
+		float hy = fmod(px.y + o + 640.0 * res.y, 64.0 * u);
+		float hx = px.x < gate ? gate * 0.5 : res.x - gate * 0.5;
+		if (sdBox(float2(px.x, hy), float2(hx, 32.0 * u), float2(gate * 0.22, 12.0 * u)) < 0.0)
+			c = lerp(c, float3(0.85, 0.85, 0.8), 0.9 * b);
+	}
+	return c;
+}
+
+/* transport symbol in the upper left: 1 FREEZE (two bars), 2 FF (two triangles), 3 STEP (triangle + bar) */
+float hudAt(float2 px, float mode)
+{
+	float u = u1080();
+	float2 p = (px - float2(0.06 * res.x, 0.09 * res.y)) / u; // 1080-line units
+	float s = 18.0;
+	float cov = 0.0;
+	if (mode < 1.5) {
+		cov = max(insideAA(sdBox(p, float2(-9.0, 0.0), float2(4.0, s)) * u),
+			  insideAA(sdBox(p, float2(9.0, 0.0), float2(4.0, s)) * u));
+	} else {
+		// triangles pointing right: |y| < (right - x) * k
+		float x0 = -18.0;
+		float t1 = max(abs(p.y) - (x0 + 2.0 * s - p.x) * 0.5, x0 - p.x);
+		cov = insideAA(t1 * u);
+		if (mode < 2.5) {
+			float x1 = x0 + 2.0 * s - 6.0;
+			float t2 = max(abs(p.y) - (x1 + 2.0 * s - p.x) * 0.5, x1 - p.x);
+			cov = max(cov, insideAA(t2 * u));
+		} else {
+			cov = max(cov, insideAA(sdBox(p, float2(x0 + 2.0 * s + 8.0, 0.0), float2(4.0, s)) * u));
+		}
+	}
+	return cov;
+}
+
+float4 PSFilm(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	bool down = opt.x > 0.5;
+	float mode = opt.y;
+	float b = bell();
+	float bar = 0.07 * res.y;
+	float travel = res.y + bar;
+
+	// gate weave
+	float x = px.x + sin(prog * 97.0) * 2.0 * u * b + (hash11(floor(prog * 48.0)) - 0.5) * 3.0 * u * b;
+	float4 col;
+	float strip = 0.0;   // film travel for the sprockets
+	float flickAmt = 0.16;
+	float hud = 0.0;
+
+	if (mode < 0.5) {
+		// ROLL
+		float p = win(prog, 0.04, 0.96);
+		col = rollBlur(x, px.y, p, b, down, false, FILM_TURNS);
+		strip = rollPos(p, FILM_TURNS, travel);
+	} else if (mode < 1.5) {
+		// FREEZE: live, freeze (flash + sepia), hold, one slip into B
+		bool held = prog >= FILM_FREEZE_AT && film_info.x > 0.5;
+		float p = win(prog, FILM_SLIP_A, FILM_SLIP_B);
+		// a slow push on the held frame, released by the end of the slip
+		float z = 1.0 + 0.035 * win(prog, FILM_FREEZE_AT, FILM_SLIP_A) * (1.0 - win(prog, FILM_SLIP_A, FILM_SLIP_B));
+		float2 q = res * 0.5 + (float2(x, px.y) - res * 0.5) / z;
+		if (prog < FILM_SLIP_A)
+			col = prog >= FILM_FREEZE_AT ? firstFrame(q / res, held) : sampA(q / res);
+		else
+			col = rollBlur(q.x, q.y, p, b, down, held, 1.0);
+		strip = rollE(p) * travel;
+		// sepia: on the frozen frame, then easing off the landed scene
+		float sep = win(prog, FILM_FREEZE_AT, FILM_FREEZE_AT + 0.08) * (1.0 - win(prog, FILM_SLIP_B, 1.0));
+		col.rgb = lerp(col.rgb, sepia(col.rgb), 0.85 * sep);
+		// the freeze flash (two frames)
+		float fl = prog >= FILM_FREEZE_AT ? 1.0 - win(prog, FILM_FREEZE_AT, FILM_FREEZE_AT + 0.034) : 0.0;
+		col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), 0.55 * fl);
+		flickAmt = prog < FILM_SLIP_A && prog >= FILM_FREEZE_AT ? 0.08 : 0.16;
+		hud = prog >= FILM_FREEZE_AT && prog < FILM_SLIP_A ? 1.0 : 0.0;
+	} else if (mode < 2.5) {
+		// FF: speed ramps up and down; frames of A and B race past
+		float sp = smoothstep(0.0, 0.2, prog) * (1.0 - smoothstep(0.8, 1.0, prog));
+		float mixB = smoothstep(0.28, 0.72, prog);
+		float dir = down ? -1.0 : 1.0;
+		float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+		float wsum = 0.0;
+		for (int s = 0; s < 5; s++) {
+			float fs = (float)s;
+			// each tap one projected frame further back in time
+			float fr = floor(prog * 30.0) - fs * (sp > 0.05 ? 1.0 : 0.0);
+			bool isB = hash11(fr * 1.37 + opt2.y * 0.71 + 5.0) < mixB;
+			float jit = (hash11(fr * 2.11 + 9.0) - 0.5) * 8.0 * u * sp;
+			float y = px.y + dir * fs * 12.0 * u * sp + jit;
+			float2 q = float2(x, y) / res;
+			float4 c = isB ? sampB(q) : sampA(q);
+			float w = (s == 0) ? 1.0 : sp / (fs + 1.0);
+			acc += c * w;
+			wsum += w;
+		}
+		col = acc / wsum;
+		// lifted, a touch brighter at speed
+		col.rgb = col.rgb * (1.0 + 0.1 * sp) + 0.02 * sp;
+		// scratches: a few bright vertical lines per frame
+		float frs = floor(prog * 30.0);
+		for (int k = 0; k < 3; k++) {
+			float fk = (float)k;
+			if (hash11(frs * 3.1 + fk * 7.7) < 0.35)
+				continue;
+			float sx = hash11(frs * 5.3 + fk * 1.9) * res.x;
+			col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), 0.28 * sp * strokeAA(px.x - sx, 0.75 * u));
+		}
+		strip = dir * prog * travel * 5.0;
+		flickAmt = 0.16 + 0.14 * sp;
+		hud = sp;
+	} else {
+		// STEP: hold each step, pull it down one notch, cross into B
+		float sl = max(film_info.z, 0.01);
+		float inSteps = prog >= FILM_STEP_A && prog < FILM_STEP_B ? 1.0 : 0.0;
+		float si = floor((prog - FILM_STEP_A) / sl);
+		float ls = (prog - FILM_STEP_A - si * sl) / sl;   // 0..1 within the step
+		float stepIsB = film_info.w;
+		float jolt = inSteps * (1.0 - outExpo(sat1(ls / 0.3))) * bar * 0.55;
+		float y = px.y - jolt;
+		if (inSteps > 0.5) {
+			if (y < 0.0)
+				col = float4(0.02, 0.02, 0.02, 1.0); // the frame line above the pulled frame
+			else
+				col = sampHold(float2(x, y) / res, stepIsB > 0.5);
+			// a brief exposure tick on each new frame
+			col.rgb *= 1.0 + 0.08 * (1.0 - sat1(ls / 0.2));
+		} else {
+			col = prog < FILM_STEP_A ? sampA(float2(x, px.y) / res) : sampB(float2(x, px.y) / res);
+		}
+		// the strip advances one notch per step
+		strip = (si + outExpo(sat1(ls / 0.3))) * 64.0 * u * inSteps;
+		hud = inSteps;
+	}
+
+	// projector flicker
+	col.rgb *= 1.0 + (hash11(floor(prog * 60.0) + 3.0) - 0.5) * flickAmt * b;
+	col.rgb = gateFx(col.rgb, px, (down ? -strip : strip), b);
+	if (mode > 0.5 && hud > 0.0) {
+		float h = hudAt(px, mode) * hud * b;
+		col.rgb = lerp(col.rgb, float3(0.94, 0.94, 0.94), 0.85 * h);
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFilm(v_in);
+	}
+}

@@ -1,0 +1,83 @@
+// DROSTE (short_edit_b layouts-music.js droste()):
+// nested frames: on every beat the camera flies one level deeper. Level 0 is
+// the current scene, the levels in between are flat panels in the scene colours
+// (ground / ink / accent), and the deepest level is the next scene.
+// opt.x = vanishing point (0 lower centre, 1 centre, 2 left), opt.y = levels in between (1..3)
+#include "tr_common.effect"
+
+float2 vanish()
+{
+	if (opt.x < 0.5) return float2(0.5, 0.6);
+	if (opt.x < 1.5) return float2(0.5, 0.5);
+	return float2(0.22, 0.5);
+}
+
+float4 PSDroste(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float K = 2.1;
+	float mid = clamp(opt.y, 1.0, 3.0);
+	float L = mid + 1.0; // deepest level = next scene
+
+	// camera depth: one level per beat, snapped
+	float x = prog * L;
+	float i = min(floor(x), L - 1.0);
+	float d = i + snapE(sat1((x - i) / 0.7), 1.15);
+	float2 v = vanish();
+	// the nested frames grow out of the vanishing point first (nothing at prog 0)
+	float intro = snapE(win(prog, 0.0, 0.12), 1.1);
+
+	float4 col = sampA(uv);
+	float lvl = -1.0;
+	float2 luv = uv;
+	// the deepest level whose frame contains this pixel wins
+	for (int jj = 4; jj >= 0; jj--) {
+		float j = (float)jj;
+		if (j > L || j < floor(d))
+			continue;
+		float s = pow(K, d - j) * (j > d ? intro : 1.0);
+		if (s < 0.0005)
+			continue;
+		float2 o = v * res * (1.0 - s);
+		float2 q = (px - o) / (res * s);
+		if (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0) {
+			lvl = j;
+			luv = q;
+			break;
+		}
+	}
+	if (lvl >= 0.0) {
+		if (lvl < 0.5)
+			col = sampA(luv);
+		else if (lvl > L - 0.5)
+			col = sampB(luv);
+		else {
+			float c3 = fmod(lvl - 1.0, 3.0);
+			col = float4(c3 < 0.5 ? col_g.rgb : (c3 < 1.5 ? col_i.rgb : col_a.rgb), 1.0);
+		}
+	}
+
+	// keylines around every frame deeper than the camera
+	float keyA = 0.45 * bell();
+	for (int kk = 1; kk <= 4; kk++) {
+		float j = (float)kk;
+		if (j > L || j <= d)
+			continue;
+		float s = pow(K, d - j) * intro;
+		float2 o = v * res * (1.0 - s);
+		float bd = sdBox(px, o + res * s * 0.5, res * s * 0.5);
+		col.rgb = lerp(col.rgb, col_i.rgb, keyA * strokeAA(bd, 0.75 * u));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDroste(v_in);
+	}
+}

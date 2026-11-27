@@ -1,0 +1,90 @@
+// FLAT RAIN (short_edit_b layouts-flat.js FAM.rain 映像の降下, landscape):
+// scene A becomes a grid of film tiles; in a random order the tiles drop out
+// of the bottom of the frame (accelerating), and scene B's tiles fall in from
+// the top, land in their slots with a squash, and the grid closes up.
+// A tile only ever moves inside its column, so a pixel tests the tiles of
+// its own column (at most 6 rows).
+// opt.x = grid (0: 5x4, 1: 4x3, 2: 6x5), opt.y = corners (0 square, 1 rounded)
+#include "tr_common.effect"
+
+float sdRBox(float2 p, float2 b, float r)
+{
+	float2 q = abs(p) - b + r;
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float4 PSFlRain(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float cols = opt.x < 0.5 ? 5.0 : (opt.x < 1.5 ? 4.0 : 6.0);
+	float rows = opt.x < 0.5 ? 4.0 : (opt.x < 1.5 ? 3.0 : 5.0);
+
+	float m = win(prog, 0.0, 0.06) * (1.0 - win(prog, 0.94, 1.0));
+	float gp = 8.0 * u * m, x0 = 40.0 * u * m, y0 = 40.0 * u * m;
+	float tw = (res.x - 2.0 * x0 - gp * (cols - 1.0)) / cols;
+	float th = (res.y - 2.0 * y0 - gp * (rows - 1.0)) / rows;
+	float rr = opt.y > 0.5 ? 20.0 * u * m : 0.0;
+	float2 hs = float2(tw, th) * 0.5;
+
+	float c = clamp(floor((px.x - x0 + gp * 0.5) / (tw + gp)), 0.0, cols - 1.0);
+	float hx = x0 + c * (tw + gp) + tw * 0.5;
+	float sxMax = 1.0 + gp / max(tw, 1.0);
+
+	float dB = 1e9, dA = 1e9;
+	float2 sB = px, sA = px;
+	for (int k = 0; k < 6; k++) {
+		float r = (float)k;
+		if (r > rows - 0.5)
+			break;
+		float i = r * cols + c;
+		float hy = y0 + r * (th + gp) + th * 0.5;
+
+		// scene A's tile leaves: falls out of the bottom
+		float tA = 0.04 + rnd(i, 21.0) * 0.34;
+		float qa = sat1((prog - tA) / 0.22);
+		if (qa < 1.0) {
+			float ya = hy + qa * qa * (res.y + th);
+			float da = sdRBox(px - float2(hx, ya), hs, rr);
+			if (da < dA) {
+				dA = da;
+				sA = float2(hx, hy) + px - float2(hx, ya);
+			}
+		}
+		// scene B's tile arrives: falls in from the top and lands with a squash
+		float tB = 0.40 + rnd(i, 22.0) * 0.30;
+		if (prog > tB) {
+			float qb = sat1((prog - tB) / 0.14);
+			float yb = lerp(-th * 0.5 - gp - 2.0, hy, qb * qb);
+			float sq = 0.0;
+			if (qb >= 1.0)
+				sq = (1.0 - snapE(sat1((prog - tB - 0.14) / 0.14), 2.0)) * 0.22;
+			float sy = 1.0 - sq, sx = min(1.0 + sq * 0.5, sxMax);
+			float2 cen = float2(hx, yb + sq * th * 0.5);
+			float2 l = (px - cen) / float2(sx, sy);
+			float db = sdRBox(l, hs, rr) * min(sx, sy);
+			if (db < dB) {
+				dB = db;
+				sB = float2(hx, hy) + l;
+			}
+		}
+	}
+
+	float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+	float4 col = lerp(under, float4(col_g.rgb, 1.0), m);
+	if (dA < 1.0)
+		col = lerp(col, sampA(sA / res), insideAA(dA));
+	if (dB < 1.0)
+		col = lerp(col, sampB(sB / res), insideAA(dB));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFlRain(v_in);
+	}
+}

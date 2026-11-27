@@ -1,0 +1,160 @@
+// THEME / CLOCK (short_edit_b layouts-theme-modern.js, clock theme: sweep / rings / ruler, landscape):
+// time as geometry. The next scene is carried in by an escapement: every step is a
+// quick tick with a small recoil, never a linear glide.
+//   opt.x = 0 sweep : a hand sweeps a full turn from 12 o'clock; the wedge behind it is
+//                    scene B; a dial of 60 ticks and a progress ring run with it
+//   opt.x = 1 rings : concentric rings close like progress rings, inner first, alternate
+//                    directions, each in ticks
+//   opt.x = 2 ruler : a ruler of beats slides under a fixed playhead and pushes B in, step by step
+//   opt.y = number of ticks (steps) for the whole move
+#include "tr_common.effect"
+
+/* stepped clock time: n ticks over t = 0..1, each a quick snap with recoil */
+float tickQ(float t, float n)
+{
+	float x = sat1(t) * n;
+	float i = floor(x);
+	if (i >= n)
+		return 1.0;
+	return (i + snapE(sat1((x - i) / 0.45), 2.2)) / n;
+}
+
+/* signed pixel distance to the wedge [0, q) of turn fraction fr at radius r */
+float wedgeD(float fr, float q, float r)
+{
+	if (q >= 1.0)
+		return -10000.0;
+	if (q <= 0.0)
+		return 10000.0;
+	float L = 6.2831853 * max(r, 1.0);
+	if (fr < q)
+		return -min(fr, q - fr) * L;
+	return min(fr - q, 1.0 - fr) * L;
+}
+
+/* clockwise turn fraction from 12 o'clock (screen y is down) */
+float turnOf(float2 d)
+{
+	return frac(atan2(d.x, -d.y) / 6.2831853 + 1.0);
+}
+
+float4 PSClock(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float W = res.x, H = res.y;
+	float n = max(opt.y, 1.0);
+	float tc = win(prog, 0.04, 0.88);
+	float ov = sat1(prog / 0.04) * sat1((1.0 - prog) / 0.1);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		// ---- radial sweep
+		float2 c = res * 0.5;
+		float2 d = px - c;
+		float r = length(d);
+		float fr = turnOf(d);
+		float q = tickQ(tc, n);
+		float4 a = groundOver(sampA(uv), 0.3 * ov);
+		col = lerp(a, sampB(uv), insideAA(wedgeD(fr, q, r)));
+
+		// dial: 60 ticks (12 major), the passed ones lit in the accent
+		float Rt = 0.40 * minSide();
+		float tk = fr * 60.0;
+		float ti = floor(tk + 0.5);
+		float arc = abs(tk - ti) / 60.0 * 6.2831853 * r;
+		bool major = fmod(ti, 5.0) < 0.5;
+		float tl = (major ? 28.0 : 12.0) * u;
+		float tw = (major ? 1.6 : 0.8) * u;
+		float onR = 1.0 - smoothstep(0.0, 1.0, max(Rt - tl - r, r - Rt));
+		float tickA = onR * (1.0 - smoothstep(tw - 0.75, tw + 0.75, arc));
+		float passed = (ti / 60.0) <= q ? 1.0 : 0.0;
+		col.rgb = lerp(col.rgb, lerp(col_i.rgb, col_a.rgb, passed), 0.9 * ov * tickA);
+
+		// progress ring outside the dial
+		float Rp = Rt + 24.0 * u;
+		float ringA = strokeAA(r - Rp, 4.0 * u);
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.18 * ov * ringA);
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * ringA * insideAA(wedgeD(fr, q, Rp)));
+
+		// the hand (with a short tail) and the hub
+		float th = q * 6.2831853;
+		float2 dir = float2(sin(th), -cos(th));
+		float along = dot(d, dir);
+		float perp = abs(d.x * dir.y - d.y * dir.x);
+		float hand = along > -60.0 * u ? strokeAA(perp, 3.0 * u) : 0.0;
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * hand);
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * insideAA(r - 16.0 * u));
+		col.rgb = lerp(col.rgb, col_g.rgb, ov * insideAA(r - 5.0 * u));
+	} else if (opt.x < 1.5) {
+		// ---- progress rings: 4 zones, the centre disc closes first
+		float2 c = res * 0.5;
+		float2 d = px - c;
+		float r = length(d);
+		float Rmax = length(res) * 0.5 + 2.0 * u;
+		float N = 4.0;
+		float zw = Rmax / N;
+		float j = min(floor(r / zw), N - 1.0);
+		float fr = turnOf(d);
+		float odd = fmod(j, 2.0);
+		fr = odd > 0.5 ? 1.0 - fr : fr;
+		fr = frac(fr + j * 0.25);
+		float lag = 0.13 * j;
+		float q = tickQ((tc - lag) / (1.0 - 0.13 * (N - 1.0)), n);
+		float4 a = groundOver(sampA(uv), 0.4 * ov);
+		col = lerp(a, sampB(uv), insideAA(wedgeD(fr, q, r)));
+
+		// ring separators and the leading edge of every ring in the accent
+		float sep = abs(r - floor(r / zw + 0.5) * zw);
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.6 * ov * strokeAA(sep, 1.0 * u));
+		if (q > 0.0 && q < 1.0) {
+			float L = 6.2831853 * max(r, 1.0);
+			float head = abs(fr - q) * L;
+			float tail = (fr < q) ? (q - fr) * L : 100000.0;
+			col.rgb = lerp(col.rgb, col_a.rgb, ov * strokeAA(head, 2.5 * u));
+			// a lit band along the inner edge of the closed part
+			float inner = abs(r - (j * zw + 6.0 * u));
+			col.rgb = lerp(col.rgb, col_a.rgb, 0.8 * ov * strokeAA(inner, 3.0 * u) * (tail < 99999.0 ? 1.0 : 0.0));
+		}
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * insideAA(r - 10.0 * u));
+	} else {
+		// ---- timeline: the scene strip slides under a fixed playhead, one step per tick
+		float s = tickQ(tc, n);
+		float X = px.x + s * W;
+		if (X < W)
+			col = sampA(float2(X / W, uv.y));
+		else
+			col = sampB(float2((X - W) / W, uv.y));
+
+		// ruler band at the bottom: steps (major), quarters (minor), labelled by length
+		float ry = H - 70.0 * u;
+		float inBand = px.y > ry - 70.0 * u && px.y < ry + 34.0 * u ? 1.0 : 0.0;
+		col.rgb = lerp(col.rgb, col_g.rgb, 0.85 * ov * inBand);
+		float sp = W / n;
+		float fq = X / (sp * 0.25);
+		float qi = floor(fq + 0.5);
+		float dx = abs(fq - qi) * sp * 0.25;
+		float level = fmod(qi, 4.0) < 0.5 ? 56.0 : (fmod(qi, 2.0) < 0.5 ? 28.0 : 14.0);
+		float tickA = (px.y < ry && px.y > ry - level * u) ? strokeAA(dx, (level > 50.0 ? 1.5 : 0.75) * u) : 0.0;
+		col.rgb = lerp(col.rgb, col_i.rgb, ov * max(tickA, strokeAA(px.y - ry, 1.0 * u)));
+		// the seam between the scenes (thin) and the fixed playhead (accent, with a notch)
+		float seam = W * (1.0 - s);
+		col.rgb = lerp(col.rgb, col_i.rgb, 0.7 * ov * strokeAA(px.x - seam, 1.0 * u));
+		float hx = W * 0.5;
+		float ph = (px.y > ry - 140.0 * u && px.y < ry + 30.0 * u) ? strokeAA(px.x - hx, 3.0 * u) : 0.0;
+		float2 tq = px - float2(hx, ry - 140.0 * u);
+		float tri = (tq.y > 0.0 && tq.y < 22.0 * u && abs(tq.x) < (22.0 * u - tq.y) * 0.75) ? 1.0 : 0.0;
+		col.rgb = lerp(col.rgb, col_a.rgb, ov * max(ph, tri));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSClock(v_in);
+	}
+}

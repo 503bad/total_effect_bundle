@@ -1,0 +1,276 @@
+// SHATTER (short_edit_b layouts-glass.js): the current scene is a pane of
+// glass that breaks into Voronoi shards (densest around the impact), revealing
+// the next scene behind.
+//
+//   砕ける   (teb_tr_shatter)  a stress fracture spreads from the impact, then
+//            the pane goes: fall / blast / wind (blown sideways) / rewind (the
+//            shards fly out, flip over mid-air and fly back as the next scene)
+//   大口径   (teb_tr_calibre)  one or two heavy rounds: a hole onto the next
+//            scene, a wide spider-web of cracks, a shockwave ring and spall
+//            chips, then the pane breaks (pull-in / fall / blast / chunks)
+//
+// The shard seeds and each shard's motion for this frame are computed once on
+// the CPU (teb-transition.c, shatter_prepare) and passed in as arrays, so the
+// shader only does the inverse transform + a nearest-seed test per shard.
+#include "tr_common.effect"
+
+#define N_SHARDS 14
+
+uniform float2 impact_px;          // main impact point (pixels)
+uniform float4 shard_a[N_SHARDS];  // seed.x, seed.y, offset.x, offset.y (pixels)
+uniform float4 shard_b[N_SHARDS];  // cos(-rot), sin(-rot), shade 0..1, alpha 0..1
+uniform float4 shard_c[N_SHARDS];  // scale x, scale y, face (0 scene A, 1 scene B), edge light
+uniform float4 glass;              // x kind (0 stress, 1 large calibre), y impacts, z break time, w motion
+uniform float4 imp_a[2];           // impact x, y (pixels), time (progress), unused
+uniform float4 web_n[128];         // calibre crack web: spoke nodes, 2 per entry (impact*64 + spoke*4 + node/2)
+uniform float4 web_l[32];          // per spoke: length, visible segments
+uniform float4 web_c[192];         // ring chords a.xy, b.xy (impact*96 + sector*6 + ring)
+
+/* nearest / second-nearest seed distance and the nearest index: (d1, d2, idx) */
+float3 nearest(float2 p)
+{
+	float d1 = 1e9, d2 = 1e9, idx = 0.0;
+	for (int k = 0; k < N_SHARDS; k++) {
+		float d = length(p - shard_a[k].xy);
+		if (d < d1) {
+			d2 = d1;
+			d1 = d;
+			idx = (float)k;
+		} else if (d < d2) {
+			d2 = d;
+		}
+	}
+	return float3(d1, d2, idx);
+}
+
+float4 behindAt(float2 px)
+{
+	float zoom = lerp(1.06, 1.0, win(prog, glass.z, 1.0));
+	float4 c = sampB((res * 0.5 + (px - res * 0.5) / zoom) / res);
+	// rewind: the gaps go dark so the shards are seen flying back as the next scene
+	if (glass.x < 0.5 && glass.w > 2.5 && glass.w < 3.5)
+		c = groundOver(c, 0.82 * win(prog, glass.z, glass.z + 0.06));
+	return c;
+}
+
+/* ---------------------------------------------- 砕ける: stress fracture */
+float4 stressPane(float2 uv, float2 px)
+{
+	float u = u1080();
+	float2 im = impact_px;
+	float diag = length(res);
+	float k = snapE(prog / glass.z, 1.1);
+	float4 col = sampA(uv);
+	float2 d = px - im;
+	float r = length(d);
+	float a = atan2(d.y, d.x);
+	float spokes = 11.0;
+	float sa = (a / (TR_PI * 2.0) + 0.5) * spokes;
+	float jag = (hash11(floor(r / (24.0 * u)) + floor(sa) * 13.0) - 0.5) * 0.18;
+	float arcPx = abs(frac(sa + jag) - 0.5) * (r * TR_PI * 2.0 / spokes);
+	float reach = k * diag * (0.35 + rnd(floor(sa), 80.0) * 0.4);
+	float onSpoke = (1.0 - smoothstep(0.6 * u, 1.6 * u, arcPx)) * (r < reach ? 1.0 : 0.0);
+	float ringR = k * 180.0 * u;
+	float onRing = strokeAA(r - ringR, 0.8 * u) * (hash11(floor(sa * 3.0) + 7.0) > 0.5 ? 1.0 : 0.0);
+	float crack = max(onSpoke, onRing) * win(prog, 0.0, 0.03);
+	col.rgb = lerp(col.rgb, lerp(col_i.rgb, float3(1.0, 1.0, 1.0), 0.5), 0.85 * crack);
+	// a white flash on the impact for the first frames
+	col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0),
+		       (1.0 - win(prog, 0.0, 0.06)) * win(prog, 0.0, 0.01) * insideAA(r - 40.0 * u));
+	return col;
+}
+
+/* ---------------------------------------------- 大口径: heavy rounds */
+
+/* distance from p to the segment a-b */
+float segDist(float2 p, float2 a, float2 b)
+{
+	float2 pa = p - a, ba = b - a;
+	float h = sat1(dot(pa, ba) / max(dot(ba, ba), 1e-4));
+	return length(pa - ba * h);
+}
+
+/* node m (0..7) of spoke j of impact i */
+float2 webNode(int i, int j, int m)
+{
+	float4 v = web_n[i * 64 + j * 4 + m / 2];
+	return (m % 2 == 0) ? v.xy : v.zw;
+}
+
+/* the crack web of impact i: (dark under-stroke, light stroke) coverage.
+ * Spoke polylines and ring chords come precomputed from the CPU (invisible
+ * chords are parked far away), so this is a handful of segment tests. */
+float2 webAt(float2 p, int i)
+{
+	float u = u1080();
+	float2 im = imp_a[i].xy;
+	float2 d = p - im;
+	float r = length(d);
+	if (r > 1030.0 * u)
+		return float2(0.0, 0.0);
+	float a = atan2(d.y, d.x);
+	if (a < 0.0)
+		a += TR_PI * 2.0;
+	float sa = a / (TR_PI * 2.0) * 16.0;
+	float dk = 1e9;
+	// three nearest spokes, the segments around this radius
+	for (int q = -1; q <= 1; q++) {
+		int j = (int)fmod(floor(sa + 0.5) + (float)q + 16.0, 16.0);
+		float4 L = web_l[i * 16 + j];
+		int m0 = (int)clamp(floor(r / max(L.x, 1.0) * 7.0), 0.0, 6.0);
+		for (int s = -1; s <= 1; s++) {
+			int m = m0 + s;
+			if (m < 0 || m > 6 || (float)m > L.y - 0.5)
+				continue;
+			dk = min(dk, segDist(p, webNode(i, j, m), webNode(i, j, m + 1)));
+		}
+	}
+	// concentric chords between neighbouring spokes (sectors k-1, k, k+1)
+	for (int s2 = -1; s2 <= 1; s2++) {
+		int k = (int)fmod(floor(sa) + (float)s2 + 16.0, 16.0);
+		for (int q2 = 0; q2 < 6; q2++) {
+			float4 c4 = web_c[i * 96 + k * 6 + q2];
+			dk = min(dk, segDist(p, c4.xy, c4.zw));
+		}
+	}
+	return float2(1.0 - smoothstep(1.2 * u, 2.4 * u, dk), 1.0 - smoothstep(0.4 * u, 1.3 * u, dk));
+}
+
+/* radius of the irregular hole in direction a */
+float holeR(float a, float salt)
+{
+	float u = u1080();
+	float t = (a / (TR_PI * 2.0) + 0.5) * 11.0;
+	float i0 = floor(t);
+	float r0 = 0.7 + rnd(fmod(i0, 11.0), salt + 3.0) * 0.5;
+	float r1 = 0.7 + rnd(fmod(i0 + 1.0, 11.0), salt + 3.0) * 0.5;
+	return 64.0 * u * lerp(r0, r1, t - i0);
+}
+
+float4 calibrePane(float2 uv, float2 px, float4 behind)
+{
+	float u = u1080();
+	float4 col = sampA(uv);
+	float n = glass.y;
+	float2 web = float2(0.0, 0.0);
+	float hole = 0.0, rim = 0.0, crush = 0.0, shock = 0.0, flash = 0.0, chips = 0.0;
+	for (int k = 0; k < 2; k++) {
+		if ((float)k > n - 0.5)
+			break;
+		float4 I = imp_a[k];
+		float lt = prog - I.z; // ~seconds at a 1 s transition
+		if (lt < 0.0)
+			continue;
+		float salt = 30.0 + (float)k * 17.0;
+		web = max(web, webAt(px, k));
+		float2 d = px - I.xy;
+		float r = length(d);
+		float a = atan2(d.y, d.x);
+		float hr = holeR(a, salt);
+		hole = max(hole, insideAA(r - hr));
+		rim = max(rim, strokeAA(r - hr, 2.0 * u));
+		// frosted crush ring around the hole
+		float rr = 64.0 * u;
+		float g = sat1((r - rr * 0.6) / (rr * 2.6));
+		crush = max(crush, g < 0.45 ? lerp(0.75, 0.22, g / 0.45) : lerp(0.22, 0.0, (g - 0.45) / 0.55));
+		// shockwave ring for 0.35
+		if (lt < 0.35) {
+			float ak = lt / 0.35;
+			shock = max(shock, 0.5 * (1.0 - ak) * strokeAA(r - (60.0 + lt * 2600.0) * u, (5.0 * (1.0 - ak) + 0.5) * u));
+		}
+		// flash: an accent disc and a cross for two frames
+		if (lt < 0.034) {
+			float L = 220.0 * u;
+			float crs = (abs(d.y) < 2.0 * u && abs(d.x) < L) || (abs(d.x) < 2.0 * u && abs(d.y) < L) ? 1.0 : 0.0;
+			flash = max(flash, max(insideAA(r - rr * 1.6), crs));
+		}
+		// spall: chips flying off for a moment
+		if (lt < 0.5) {
+			float sz = 6.0 * u * (1.0 - lt * 1.6);
+			if (sz > 0.0) {
+				for (int c = 0; c < 26; c++) {
+					float fc = (float)c;
+					float ca = rnd(fc, salt + 6.0) * TR_PI * 2.0;
+					float v = 600.0 * u * (0.4 + rnd(fc, salt + 7.0));
+					float2 cp = I.xy + float2(cos(ca), sin(ca)) * v * lt + float2(0.0, 1600.0 * u * lt * lt);
+					float2 q = abs(px - cp - sz * 0.5);
+					if (q.x < sz * 0.5 && q.y < sz * 0.5)
+						chips = 1.0;
+				}
+			}
+		}
+	}
+	col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), crush * (1.0 - hole));
+	col.rgb = lerp(col.rgb, float3(0.0, 0.0, 0.0), 0.45 * web.x);
+	col.rgb = lerp(col.rgb, float3(0.94, 0.98, 1.0), 0.9 * web.y);
+	col = lerp(col, behind, hole);
+	col.rgb = lerp(col.rgb, float3(0.0, 0.0, 0.0), 0.7 * rim);
+	col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), shock);
+	col.rgb = saturate(col.rgb + col_a.rgb * flash);
+	col.rgb = lerp(col.rgb, float3(0.92, 0.96, 1.0), 0.9 * chips);
+	return col;
+}
+
+float4 PSShatter(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float tBreak = glass.z;
+
+	// behind the glass: the next scene pushing in
+	float4 behind = behindAt(px);
+	if (prog < tBreak) {
+		float4 pane = glass.x > 0.5 ? calibrePane(uv, px, behind) : stressPane(uv, px);
+		return outPx(pane, uv);
+	}
+
+	// the pane is broken: find the shard (if any) that now covers this pixel
+	float4 col = behind;
+	float hit = -1.0;
+	float2 hp = float2(0.0, 0.0);
+	float3 hnd = float3(0.0, 0.0, 0.0);
+	for (int k = 0; k < N_SHARDS; k++) {
+		float4 sa4 = shard_a[k];
+		float4 sb4 = shard_b[k];
+		float4 sc4 = shard_c[k];
+		if (sb4.w <= 0.001 || sc4.x < 0.02 || sc4.y < 0.02)
+			continue; // gone, or edge-on while it flips
+		float2 p = px - sa4.zw - sa4.xy;
+		p = float2(sb4.x * p.x - sb4.y * p.y, sb4.y * p.x + sb4.x * p.y);
+		p = p / sc4.xy + sa4.xy;
+		if (p.x < 0.0 || p.y < 0.0 || p.x > res.x || p.y > res.y)
+			continue;
+		float3 nd = nearest(p);
+		if (abs(nd.z - (float)k) < 0.5) {
+			hit = (float)k;
+			hp = p;
+			hnd = nd;
+			break;
+		}
+	}
+	if (hit >= 0.0) {
+		int hk = (int)hit;
+		float4 sb4 = shard_b[hk];
+		float4 sc4 = shard_c[hk];
+		float4 a = sc4.z > 0.5 ? sampB(hp / res) : sampA(hp / res);
+		// the shard edge catches the light, the shard darkens as it tumbles
+		float edge = 1.0 - smoothstep(0.0, 2.5 * u * sc4.x, (hnd.y - hnd.x) * 0.5);
+		a.rgb *= 1.0 - 0.35 * sb4.z;
+		a.rgb = lerp(a.rgb, float3(1.0, 1.0, 1.0), sc4.w * edge);
+		col = lerp(col, a, sb4.w);
+	}
+	// large calibre: the pane flashes once as it breaks
+	if (glass.x > 0.5)
+		col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), 0.22 * (1.0 - win(prog, tBreak, tBreak + 0.034)));
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSShatter(v_in);
+	}
+}

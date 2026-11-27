@@ -1,0 +1,110 @@
+// TILE MIRROR (short_edit_b layouts-tile.js mirrorTiles() タイル入替 / 四面鏡):
+// swap: scene A becomes two rows of picture tiles; column by column the upper
+// and lower tile trade places, turning over on the way like cards, and land
+// as their new slot of scene B.
+// kaleido: a mirrored four-quadrant square of scene A opens from the centre
+// until it fills the frame, its source point pans and the whole turns a
+// quarter; quadrant by quadrant it switches to scene B, then the square
+// closes back into the centre and leaves plain B.
+// opt.x = 0 swap, 1 kaleido; opt.y = columns (swap)
+#include "tr_common.effect"
+
+float2 rot2(float2 p, float a)
+{
+	float c = cos(a), s = sin(a);
+	return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+/* kaleidoscope source points (fractions of the frame), one per beat */
+float2 panAt(float i)
+{
+	if (i < 0.5) return float2(0.5, 0.42);
+	if (i < 1.5) return float2(0.35, 0.5);
+	if (i < 2.5) return float2(0.62, 0.38);
+	return float2(0.48, 0.58);
+}
+
+float4 PSTlMirror(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float u = u1080();
+	float4 ground = float4(col_g.rgb, 1.0);
+	float4 col;
+
+	if (opt.x < 0.5) {
+		float cols = clamp(opt.y, 1.0, 8.0);
+		float tw = res.x / cols, th = res.y * 0.5;
+		float c = clamp(floor(px.x / tw), 0.0, cols - 1.0);
+		float xc = (c + 0.5) * tw;
+		float m = win(prog, 0.0, 0.08) * (1.0 - win(prog, 0.92, 1.0));
+		float gap = 24.0 * u * m;
+		float2 hs = float2(tw, th) * 0.5 - gap * 0.5;
+
+		float ts = 0.10 + (cols > 1.5 ? c / (cols - 1.0) : 0.0) * 0.34;
+		float lin = win(prog, ts, ts + 0.44);
+		float k = snapE(lin, 1.25);
+		float sx = max(abs(cos(TR_PI * lin)), 0.02);
+		bool isB = lin >= 0.5;
+		float4 under = prog < 0.5 ? sampA(uv) : sampB(uv);
+		col = lerp(under, ground, m);
+
+		float best = 1e9;
+		float2 bestS = px;
+		for (int t = 0; t < 2; t++) {
+			// t = 0: the lower tile moving up (drawn on top), t = 1: the upper tile moving down
+			float y0 = t == 0 ? th * 1.5 : th * 0.5;
+			float y1 = t == 0 ? th * 0.5 : th * 1.5;
+			float yc = lerp(y0, y1, k);
+			float2 l = px - float2(xc, yc);
+			float d = sdBox(l, float2(0.0, 0.0), float2(hs.x * sx, hs.y));
+			if (best > 0.0 && d < best) {
+				best = d;
+				bestS = float2(xc + l.x / sx, (isB ? y1 : y0) + l.y);
+			}
+		}
+		if (best < 1.0) {
+			float4 tc = isB ? sampB(bestS / res) : sampA(bestS / res);
+			tc.rgb *= 1.0 - 0.3 * (1.0 - sx);
+			col = lerp(col, tc, insideAA(best));
+		}
+	} else {
+		float2 C = res * 0.5;
+		float hsC = 0.5 * length(res) + 2.0;
+		float hsq = hsC * (snapE(win(prog, 0.04, 0.32), 1.1) - snapE(win(prog, 0.68, 0.96), 1.0));
+		float turn = TR_PI * 0.5 * snapE(win(prog, 0.30, 0.62), 1.25);
+		float2 d = rot2(px - C, -turn);
+		float cheb = max(abs(d.x), abs(d.y));
+
+		// pan of the source point
+		float pi_ = prog < 0.3 ? 0.0 : (prog < 0.5 ? 1.0 : 2.0);
+		float t0 = pi_ < 0.5 ? 0.1 : (pi_ < 1.5 ? 0.3 : 0.5);
+		float2 pan = lerp(panAt(pi_), panAt(pi_ + 1.0), snapE(win(prog, t0, t0 + 0.16), 1.25)) * res;
+		float hk = 0.4 * res.y;
+		float2 ad = abs(d);
+		float2 fm = ad - 2.0 * hk * floor(ad / (2.0 * hk));
+		float2 fold = hk - abs(hk - fm);
+		float2 src = pan + hk * 0.5 - fold;
+
+		float qd = (d.x > 0.0 ? 1.0 : 0.0) + (d.y > 0.0 ? 2.0 : 0.0);
+		bool qB = prog > 0.44 + qd * 0.03;
+		float4 kc = qB ? sampB(src / res) : sampA(src / res);
+		float4 plain = prog < 0.5 ? sampA(uv) : sampB(uv);
+		col = plain;
+		if (hsq > 0.5) {
+			col = lerp(plain, kc, insideAA(cheb - hsq));
+			col.rgb = lerp(col.rgb, col_i.rgb, 0.6 * bell() * strokeAA(cheb - hsq, 1.0 * u));
+		}
+		col.rgb = lerp(col.rgb, col_a.rgb, bell() * insideAA(length(px - C) - 12.0 * u));
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSTlMirror(v_in);
+	}
+}

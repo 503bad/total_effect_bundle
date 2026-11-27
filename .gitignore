@@ -1,0 +1,29 @@
+build_*/
+build_log.txt
+.deps/
+.cache/
+.vs/
+.vscode/
+vcpkg_installed/
+*.user
+
+# Generated install payload. build.bat wipes and restages this whole tree on
+# every run (cmake --install ... --component dist --prefix package), including
+# the bundled README.md / LICENSE / SOURCE-NOTICE.txt, so nothing in it is
+# hand-maintained.
+/package/
+
+# Generated macOS distribution payload.
+/package_mac/
+
+# Release staging / distributable archives.
+/release/
+*.dll
+*.pdb
+*.exp
+*.lib
+
+memo/
+
+# Written next to install.bat on every run.
+install-log.txt

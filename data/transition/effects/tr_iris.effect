@@ -1,0 +1,92 @@
+// IRIS (short_edit_b layouts-music.js iris(), landscape PATHS_L):
+// a disc onto the next scene hops three times with squash & stretch and a
+// lagging ring, then irises out to full frame. opt.x = path (0 drift, 1 orbit, 2 climb)
+#include "tr_common.effect"
+
+float3 irisPos(float i)
+{
+	if (i > 2.5)
+		return float3(0.5, 0.5, length(res) * 0.5 / minSide() + 0.02);
+	float v = opt.x;
+	if (v < 0.5) {
+		if (i < 0.5) return float3(0.30, 0.50, 0.38);
+		if (i < 1.5) return float3(0.17, 0.36, 0.20);
+		return float3(0.42, 0.60, 0.28);
+	}
+	if (v < 1.5) {
+		if (i < 0.5) return float3(0.70, 0.50, 0.36);
+		if (i < 1.5) return float3(0.84, 0.64, 0.20);
+		return float3(0.57, 0.38, 0.26);
+	}
+	if (i < 0.5) return float3(0.18, 0.68, 0.24);
+	if (i < 1.5) return float3(0.42, 0.44, 0.34);
+	return float3(0.64, 0.30, 0.22);
+}
+
+/* beat segments: hop 0, 1, 2, then the open */
+float segStart(float i) { return i < 0.5 ? 0.0 : (i < 1.5 ? 0.16 : (i < 2.5 ? 0.32 : 0.48)); }
+float segLen(float i) { return i < 2.5 ? 0.16 : 0.52; }
+
+float4 PSIris(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 px = uv * res;
+	float Mn = minSide();
+	float u = u1080();
+
+	float i = prog < 0.16 ? 0.0 : (prog < 0.32 ? 1.0 : (prog < 0.48 ? 2.0 : 3.0));
+	float ls = (prog - segStart(i)) / segLen(i);
+	float p = sat1(ls / 0.8);
+	float k = snapE(p, 1.25);
+	float3 A = i < 0.5 ? float3(irisPos(0.0).xy, 0.0) : irisPos(i - 1.0);
+	float3 B = irisPos(i);
+	float3 pos = lerp(A, B, k);
+	float2 c = pos.xy * res;
+	float r = pos.z * Mn;
+
+	// squash & stretch along the direction of travel
+	float2 dv = (B.xy - A.xy) * res;
+	float vel = (1.0 - outExpo(p)) * length(dv) / Mn;
+	float st = 1.0 + min(0.42, vel * 0.9);
+	float ang = atan2(dv.y, dv.x);
+	float ca = cos(ang), sa = sin(ang);
+	float2 q = px - c;
+	float2 qr = float2(ca * q.x + sa * q.y, -sa * q.x + ca * q.y);
+	qr = float2(qr.x / st, qr.y * st);
+	float dist = length(qr) - r;
+
+	// outside: scene A going to the ground colour; inside: scene B
+	float4 outside = groundOver(sampA(uv), 0.88 * win(prog, 0.0, 0.12));
+	float zoom = lerp(1.05, 1.0, win(prog, 0.48, 1.0));
+	float4 inside = sampB((c + (px - c) / zoom) / res);
+	float4 col = lerp(outside, inside, insideAA(dist));
+
+	// follow-through ring + four beat dots, lagging behind the disc
+	if (i < 2.5 || p < 0.3) {
+		float k2 = snapE(sat1((ls - 0.07) / 0.6), 1.4);
+		float3 qq = lerp(A, B, k2);
+		float2 rc = qq.xy * res;
+		float rr = qq.z * Mn + 16.0 * u;
+		float fadeIn = win(prog, 0.0, 0.05);
+		float ringA = 0.55 * (1.0 - win(prog, 0.48, 0.62)) * fadeIn;
+		col.rgb = lerp(col.rgb, col_i.rgb, ringA * strokeAA(length(px - rc) - rr, 0.75 * u));
+		for (int j = 0; j < 4; j++) {
+			float aj = -TR_PI * 0.5 + (float)j * TR_PI * 0.5;
+			float2 dp = rc + float2(cos(aj), sin(aj)) * (rr + 18.0 * u);
+			bool cur = abs((float)j - i) < 0.5;
+			float dr = (cur ? 6.0 : 4.0) * u;
+			float da = ((float)j <= i ? 1.0 : 0.3) * (1.0 - win(prog, 0.48, 0.62)) * fadeIn;
+			col.rgb = lerp(col.rgb, cur ? col_a.rgb : col_i.rgb, da * insideAA(length(px - dp) - dr));
+		}
+	}
+	return outPx(col, uv);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSIris(v_in);
+	}
+}

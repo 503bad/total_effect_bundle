@@ -1,0 +1,6 @@
+{
+  "name": "multiplane-tool",
+  "version-string": "0.1.0",
+  "description": "Multiplane Tool - OBS plugin: parallax depth blur. Treats stacked scene sources as camera distance, auto-applying depth-of-field blur (far = blurry) and shared camera-shake parallax (near = moves most).",
+  "dependencies": []
+}
